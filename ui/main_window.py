@@ -12,7 +12,11 @@ from PySide6.QtWidgets import (
 from ui import theme
 from ui.screens.dashboard import DashboardScreen
 from ui.screens.database import DatabaseScreen
-from ui.screens.placeholder import PlaceholderScreen
+from ui.screens.data import DataScreen
+from ui.screens.history import HistoryScreen
+from ui.screens.results import ResultsScreen
+from ui.screens.scan import ScanScreen
+from ui.screens.universes import UniversesScreen
 from ui.screens.settings import SettingsScreen
 from ui.services import data_age_days, load_overview
 from ui.workers import run_task
@@ -46,22 +50,25 @@ class MainWindow(QMainWindow):
         self.dashboard = DashboardScreen()
         self.database = DatabaseScreen()
         self.settings = SettingsScreen(self.flash)
-        soon = {
-            "Scan": "Pick a scanner, universe and date, then run it. Coming next.",
-            "Results": "Sortable results table with a candlestick chart. Coming next.",
-            "History": "Reopen past runs instantly. Coming next.",
-            "Data": "Update prices with a live progress bar. Coming next.",
-            "Universes": "Edit your custom stock list. Coming next.",
-        }
+        self.scan = ScanScreen(self.flash)
+        self.results = ResultsScreen(self.flash)
+        self.history = HistoryScreen(self.flash)
+        self.data = DataScreen(self.flash, self.refresh)
+        self.universes = UniversesScreen(self.flash, self._universes_changed)
         screens = {
-            "Dashboard": self.dashboard, "Database": self.database, "Settings": self.settings,
-            **{k: PlaceholderScreen(k, v) for k, v in soon.items()},
+            "Dashboard": self.dashboard, "Scan": self.scan, "Results": self.results,
+            "History": self.history, "Data": self.data, "Universes": self.universes,
+            "Database": self.database, "Settings": self.settings,
         }
+        self.scan.finished.connect(self._show_run)
+        self.scan.finished_many.connect(lambda _r: (self.refresh(), self._go("History")))
+        self.history.open_run.connect(self._show_run)
         for name in NAV:
             self.stack.addWidget(screens[name])
         self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.sidebar.setCurrentRow(0)
-        self.dashboard.open_scan.connect(lambda _id: self.sidebar.setCurrentRow(NAV.index("Scan")))
+        self.dashboard.open_scan.connect(self._open_scan)
+        self.sidebar.currentRowChanged.connect(self._on_nav)
 
         # Status bar
         self.status_data = QLabel("Loading data status…")
@@ -84,6 +91,26 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     # ------------------------------------------------------------------
+    def _go(self, name: str) -> None:
+        self.sidebar.setCurrentRow(NAV.index(name))
+
+    def _on_nav(self, row: int) -> None:
+        if NAV[row] == "History":
+            self.history.reload()
+
+    def _open_scan(self, scanner_id: str) -> None:
+        self.scan.select_scanner(scanner_id)
+        self._go("Scan")
+
+    def _show_run(self, run: dict) -> None:
+        self.results.show_run(run)
+        self._go("Results")
+        self.refresh()
+
+    def _universes_changed(self) -> None:
+        self.scan.reload()
+        self.data.reload()
+
     def refresh(self) -> None:
         self.status_msg.setText("Refreshing…")
         run_task(load_overview, on_done=self._on_overview, on_error=self._on_error)
