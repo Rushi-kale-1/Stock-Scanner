@@ -565,6 +565,7 @@ class ChartView(QWidget):
 class ChartPanel(QWidget):
     step_requested = Signal(int)     # -1 = previous ticker, +1 = next
     pop_out_requested = Signal()
+    dock_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -606,6 +607,10 @@ class ChartPanel(QWidget):
         self.pop_btn = _small_btn("⧉  Pop out", tip="Open the chart in its own window")
         self.pop_btn.clicked.connect(self.pop_out_requested.emit)
         head.addWidget(self.pop_btn)
+        self.dock_btn = _small_btn("⧉  Pop in", tip="Return the chart to the main window")
+        self.dock_btn.clicked.connect(self.dock_requested.emit)
+        self.dock_btn.hide()
+        head.addWidget(self.dock_btn)
         lay.addLayout(head)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -697,6 +702,7 @@ class ChartPanel(QWidget):
 
     def set_popped(self, popped: bool) -> None:
         self.pop_btn.setVisible(not popped)
+        self.dock_btn.setVisible(popped)
 
     # -- data -----------------------------------------------------------------
     def clear(self, msg: str = "No price data") -> None:
@@ -766,6 +772,7 @@ class ChartHost(QWidget):
         self.panel = ChartPanel()
         self.panel.step_requested.connect(self.step_requested.emit)
         self.panel.pop_out_requested.connect(self.pop_out)
+        self.panel.dock_requested.connect(lambda: self._win_open and self._win.close())
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.panel)

@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
 )
 
 from ui import theme
+from ui.popout import ScreenSlot, ScreenWindow
+from PySide6.QtWidgets import QApplication, QMenu
 from ui.screens.dashboard import DashboardScreen
 from ui.screens.database import DatabaseScreen
 from ui.screens.data import DataScreen
@@ -71,9 +73,18 @@ class MainWindow(QMainWindow):
         self.history.open_run.connect(self._show_run)
         self.history.changed.connect(self.refresh)
         self.results.deleted.connect(self.refresh)
+        self._slots: dict[str, ScreenSlot] = {}
+        self._windows: dict[str, ScreenWindow] = {}
+        self._popped: set[str] = set()
         for name in NAV:
-            self.stack.addWidget(screens[name])
-        self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)
+            slot = ScreenSlot(name, screens[name])
+            slot.pop_out_requested.connect(self.pop_out)
+            slot.pop_in_requested.connect(self.pop_in)
+            self._slots[name] = slot
+            self.stack.addWidget(slot)
+        self.sidebar.currentRowChanged.connect(self._row_changed)
+        self.sidebar.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.sidebar.customContextMenuRequested.connect(self._sidebar_menu)
         self.sidebar.setCurrentRow(0)
         self.dashboard.open_scan.connect(self._open_scan)
         self.sidebar.currentRowChanged.connect(self._on_nav)
@@ -102,8 +113,12 @@ class MainWindow(QMainWindow):
         for i, name in enumerate(NAV):
             act = QAction(name, self)
             act.setShortcut(QKeySequence(f"Ctrl+{i + 1}"))   # Ctrl == Cmd on macOS
-            act.triggered.connect(lambda _=False, i=i: self.sidebar.setCurrentRow(i))
+            act.triggered.connect(lambda _=False, n=name: self._go(n))
             self.addAction(act)
+        toggle = QAction("Pop out / in", self)
+        toggle.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        toggle.triggered.connect(lambda: self.toggle_pop(NAV[self.stack.currentIndex()]))
+        self.addAction(toggle)
         refresh = QAction("Refresh", self)
         refresh.setShortcut(QKeySequence("Ctrl+Shift+R"))
         refresh.triggered.connect(self.refresh)
@@ -124,6 +139,9 @@ class MainWindow(QMainWindow):
             pass                      # a bad saved state must never block startup
 
     def closeEvent(self, ev) -> None:
+        for w in QApplication.topLevelWidgets():      # popped screens / chart windows go with the app
+            if w is not self and w.isVisible():
+                w.close()
         try:
             user_prefs.set("window_state", {
                 "geometry": bytes(self.saveGeometry().toBase64()).decode(),
@@ -135,7 +153,62 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------
     def _go(self, name: str) -> None:
+        if name == "History":
+            self.history.reload()
+        if name in self._popped:                  # already in its own window: bring that forward
+            win = self._windows[name]
+            win.show()
+            win.raise_()
+            win.activateWindow()
+            return
         self.sidebar.setCurrentRow(NAV.index(name))
+
+    def _row_changed(self, row: int) -> None:
+        self.stack.setCurrentIndex(row)
+        name = NAV[row]
+        if name in self._popped:
+            self._windows[name].raise_()
+
+    # ---- pop out / pop in -------------------------------------------------------------
+    def toggle_pop(self, name: str) -> None:
+        (self.pop_in if name in self._popped else self.pop_out)(name)
+
+    def pop_out(self, name: str) -> None:
+        if name in self._popped:
+            self._windows[name].raise_()
+            return
+        slot = self._slots[name]
+        win = self._windows.get(name)
+        if win is None:                           # created once, then reused
+            win = self._windows[name] = ScreenWindow(name)
+            win.closed.connect(self.pop_in)
+        win.adopt(slot.detach())
+        self._popped.add(name)
+        self._relabel(name)
+        win.show()
+        win.raise_()
+
+    def pop_in(self, name: str) -> None:
+        if name not in self._popped:
+            return
+        win = self._windows[name]
+        self._popped.discard(name)
+        win.release(self._slots[name].screen)
+        self._slots[name].attach(self._slots[name].screen)
+        win.hide()
+        self._relabel(name)
+
+    def _relabel(self, name: str) -> None:
+        self.sidebar.item(NAV.index(name)).setText(f"{name}   ⧉" if name in self._popped else name)
+
+    def _sidebar_menu(self, pos) -> None:
+        item = self.sidebar.itemAt(pos)
+        if item is None:
+            return
+        name = NAV[self.sidebar.row(item)]
+        menu = QMenu(self)
+        menu.addAction("Pop in" if name in self._popped else "Pop out", lambda: self.toggle_pop(name))
+        menu.exec(self.sidebar.viewport().mapToGlobal(pos))
 
     def _on_nav(self, row: int) -> None:
         if NAV[row] == "History":
