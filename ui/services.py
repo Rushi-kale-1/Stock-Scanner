@@ -305,7 +305,7 @@ def export_run(run: dict, kind: str) -> str | None:
     return str(path) if path else None
 
 
-def load_chart(symbol: str, sessions: int = 260) -> dict:
+def load_chart(symbol: str, sessions: int = 2500) -> dict:
     """OHLCV arrays (oldest first) for the candlestick chart."""
     conn = storage.get_connection(DATABASE_PATH)
     try:
@@ -322,3 +322,22 @@ def load_chart(symbol: str, sessions: int = 260) -> dict:
         "low": [r[3] for r in rows], "close": [r[4] for r in rows],
         "volume": [r[5] or 0 for r in rows],
     }
+
+
+def delete_runs(execution_ids: list[str] | None = None) -> int:
+    """Delete the given runs (None = every run) and their stored results."""
+    conn = storage.get_connection(DATABASE_PATH)
+    try:
+        with storage.transaction(conn):
+            if execution_ids is None:
+                conn.execute("DELETE FROM scanner_results")
+                n = conn.execute("DELETE FROM scanner_execution_history").rowcount
+            else:
+                n = 0
+                for eid in execution_ids:
+                    conn.execute("DELETE FROM scanner_results WHERE execution_id=?", (eid,))
+                    n += conn.execute(
+                        "DELETE FROM scanner_execution_history WHERE execution_id=?", (eid,)).rowcount
+        return n
+    finally:
+        conn.close()

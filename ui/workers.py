@@ -3,6 +3,10 @@ ui/workers.py
 =============
 Run blocking work off the GUI thread.
 
+Results are handed back through ONE long-lived QObject that lives in the GUI
+thread, so every callback is guaranteed to run there and no per-task Qt object
+can be deleted while a signal is still in flight.
+
 Each task builds its own database connection inside the worker thread
 (SQLite connections must not be shared across threads).
 """
@@ -13,36 +17,57 @@ import logging
 import traceback
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 
 logger = logging.getLogger(__name__)
 
 
-class _Signals(QObject):
-    finished = Signal(object)   # result
-    failed   = Signal(str)      # error text
-    progress = Signal(int, int, str)  # current, total, label
+class _Bridge(QObject):
+    """Lives in the GUI thread; queued signal -> callable runs on the GUI thread."""
+    call = Signal(object, object)
+
+    def __init__(self):
+        super().__init__()
+        self.call.connect(self._invoke, Qt.ConnectionType.QueuedConnection)
+
+    @Slot(object, object)
+    def _invoke(self, fn, args) -> None:
+        try:
+            fn(*args)
+        except Exception:  # a UI callback bug must not kill the app
+            logger.exception("UI callback failed")
+
+
+_bridge: _Bridge | None = None
+
+
+def _get_bridge() -> _Bridge:
+    global _bridge
+    if _bridge is None:
+        _bridge = _Bridge()          # first use is always from the GUI thread
+    return _bridge
 
 
 class Task(QRunnable):
-    """Runs fn(progress_cb) in the thread pool and reports back via signals."""
-
-    def __init__(self, fn: Callable[..., Any]):
+    def __init__(self, fn, bridge, on_done, on_error, on_progress):
         super().__init__()
-        self.fn = fn
-        self.signals = _Signals()
+        self.fn, self.bridge = fn, bridge
+        self.on_done, self.on_error, self.on_progress = on_done, on_error, on_progress
 
     def run(self) -> None:
         try:
-            result = self.fn(self._emit_progress)
+            result = self.fn(self._progress)
         except Exception as exc:  # noqa: BLE001 - surface any failure to the UI
             logger.error("Background task failed: %s", exc, exc_info=True)
-            self.signals.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
+            if self.on_error:
+                self.bridge.call.emit(self.on_error, (f"{exc}\n\n{traceback.format_exc()}",))
         else:
-            self.signals.finished.emit(result)
+            if self.on_done:
+                self.bridge.call.emit(self.on_done, (result,))
 
-    def _emit_progress(self, current: int, total: int, label: str = "") -> None:
-        self.signals.progress.emit(current, total, label)
+    def _progress(self, current: int, total: int, label: str = "") -> None:
+        if self.on_progress:
+            self.bridge.call.emit(self.on_progress, (current, total, label))
 
 
 def run_task(
@@ -50,13 +75,5 @@ def run_task(
     on_done: Callable[[Any], None] | None = None,
     on_error: Callable[[str], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
-) -> Task:
-    task = Task(fn)
-    if on_done:
-        task.signals.finished.connect(on_done)
-    if on_error:
-        task.signals.failed.connect(on_error)
-    if on_progress:
-        task.signals.progress.connect(on_progress)
-    QThreadPool.globalInstance().start(task)
-    return task
+) -> None:
+    QThreadPool.globalInstance().start(Task(fn, _get_bridge(), on_done, on_error, on_progress))

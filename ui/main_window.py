@@ -63,6 +63,8 @@ class MainWindow(QMainWindow):
         self.scan.finished.connect(self._show_run)
         self.scan.finished_many.connect(lambda _r: (self.refresh(), self._go("History")))
         self.history.open_run.connect(self._show_run)
+        self.history.changed.connect(self.refresh)
+        self.results.deleted.connect(self.refresh)
         for name in NAV:
             self.stack.addWidget(screens[name])
         self.sidebar.currentRowChanged.connect(self.stack.setCurrentIndex)

@@ -9,7 +9,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFormLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QSpinBox,
-    QVBoxLayout, QWidget,
+    QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from config import user_prefs
@@ -142,7 +142,8 @@ class ScanScreen(QWidget):
         super().__init__()
         self._status = on_status
         self._infos: list[dict] = []
-        self._form: QWidget | None = None
+        self._forms: dict[str, QWidget] = {}
+        self._form_sig: list = []
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(14)
@@ -164,6 +165,8 @@ class ScanScreen(QWidget):
 
         self.box = QGroupBox("Scanner settings")
         self.box_lay = QVBoxLayout(self.box)
+        self.forms = QStackedWidget()
+        self.box_lay.addWidget(self.forms)
         root.addWidget(self.box)
 
         row = QHBoxLayout()
@@ -216,20 +219,22 @@ class ScanScreen(QWidget):
         self._scanner_changed()
 
     def _scanner_changed(self) -> None:
-        if self._form is not None:
-            self._form.setParent(None)
-            self._form.deleteLater()
-            self._form = None
         if not self._infos:
             return
         info = self._infos[max(self.scanner.currentIndex(), 0)]
         self.desc.setText(f"{info['description']}  ·  needs ≥ {info['required_days']} sessions of history")
-        cfg = info["default_config"]
-        if info["id"] == "date_range_comparison" and cfg.get("conditions"):
-            self._form = DateRangeForm(cfg)
-        else:
-            self._form = GenericForm(cfg)
-        self.box_lay.addWidget(self._form)
+        form = self._forms.get(info["id"])
+        if form is None:
+            cfg = info["default_config"]
+            form = DateRangeForm(cfg) if info["id"] == "date_range_comparison" and cfg.get("conditions") \
+                else GenericForm(cfg)
+            self._forms[info["id"]] = form
+            self.forms.addWidget(form)
+        self.forms.setCurrentWidget(form)
+
+    @property
+    def _form(self):
+        return self.forms.currentWidget()
 
     # ------------------------------------------------------------------
     def _busy(self, on: bool, text: str = "") -> None:

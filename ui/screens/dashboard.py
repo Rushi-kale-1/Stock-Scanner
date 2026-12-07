@@ -17,6 +17,9 @@ class DashboardScreen(QWidget):
 
     def __init__(self):
         super().__init__()
+        self._scanner_ids: list[str] = []
+        self._buttons: list = []
+        self._all_buttons: list = []
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(18)
@@ -69,15 +72,19 @@ class DashboardScreen(QWidget):
         self.c_stale.set(str(n), "stocks with sync problems" if n else "all good",
                          theme.DOWN if n else theme.UP)
 
-        while self.scanner_row.count() > 1:
-            w = self.scanner_row.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-        for sc in data["scanners"]:
-            b = QPushButton(f"▶  {sc['name']}")
-            b.setToolTip(sc.get("description") or sc["id"])
-            b.clicked.connect(lambda _=False, sid=sc["id"]: self.open_scan.emit(sid))
-            self.scanner_row.insertWidget(self.scanner_row.count() - 1, b)
+        ids = [sc["id"] for sc in data["scanners"]]
+        if ids != self._scanner_ids:
+            self._scanner_ids = ids
+            for b in self._buttons:          # hide, never delete (avoids Qt/Python teardown races)
+                b.hide()
+            self._buttons = []
+            for sc in data["scanners"]:
+                b = QPushButton(f"▶  {sc['name']}")
+                b.setToolTip(sc.get("description") or sc["id"])
+                b.clicked.connect(lambda _=False, sid=sc["id"]: self.open_scan.emit(sid))
+                self.scanner_row.insertWidget(self.scanner_row.count() - 1, b)
+                self._buttons.append(b)
+                self._all_buttons.append(b)
 
         rows = [[
             str(h.get("execution_timestamp", ""))[:16].replace("T", " "),

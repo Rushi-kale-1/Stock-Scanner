@@ -11,6 +11,20 @@ from PySide6.QtWidgets import (
 from ui import theme
 
 
+class _SortItem(QTableWidgetItem):
+    """Shows formatted text but sorts on a numeric value."""
+
+    def __lt__(self, other):
+        a, b = self.data(Qt.ItemDataRole.UserRole), other.data(Qt.ItemDataRole.UserRole)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return a < b
+        if isinstance(a, (int, float)):
+            return False           # blanks sort to the end ascending
+        if isinstance(b, (int, float)):
+            return True
+        return super().__lt__(other)
+
+
 class StatCard(QFrame):
     """A titled number, e.g. 'Stocks tracked  498'."""
 
@@ -60,8 +74,14 @@ def fill_table(t: QTableWidget, rows: list[list], colors: dict[tuple[int, int], 
     t.setRowCount(len(rows))
     for r, row in enumerate(rows):
         for c, val in enumerate(row):
-            item = QTableWidgetItem()
-            if isinstance(val, (int, float)):
+            if isinstance(val, tuple):            # (sort value, display text)
+                item = _SortItem(val[1])
+                item.setData(Qt.ItemDataRole.UserRole, val[0])
+            else:
+                item = QTableWidgetItem()
+            if isinstance(val, tuple):
+                pass
+            elif isinstance(val, (int, float)):
                 item.setData(Qt.ItemDataRole.DisplayRole, val)
             else:
                 item.setText("" if val is None else str(val))
