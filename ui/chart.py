@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from config import user_prefs
 from ui import theme, watchlist
-from ui.chart_settings import settings
+from ui.chart_settings import MAX_MAS, settings
 from ui.indicators import IndicatorsDialog
 
 pg.setConfigOptions(antialias=False, background=theme.BG_PANEL, foreground=theme.TEXT_DIM)
@@ -110,7 +110,7 @@ class _Candles(pg.GraphicsObject):
         for x in range(len(o)):
             is_up = c[x] >= o[x]
             col = up if is_up else dn
-            p.setPen(pg.mkPen(col))
+            p.setPen(pg.mkPen(col, width=1, cosmetic=True))
             p.setBrush(Qt.BrushStyle.NoBrush if (hollow and is_up) else pg.mkBrush(col))
             p.drawLine(QPointF(x, l[x]), QPointF(x, h[x]))
             p.drawRect(QRectF(x - w, o[x], w * 2, c[x] - o[x]))
@@ -129,10 +129,10 @@ class _OhlcBars(pg.GraphicsObject):
         super().__init__()
         self.pic = QPicture()
         p = QPainter(self.pic)
-        t = 0.38
+        t = 0.4
         up, dn = pg.mkColor(theme.UP), pg.mkColor(theme.DOWN)
         for x in range(len(o)):
-            p.setPen(pg.mkPen(up if c[x] >= o[x] else dn, width=1.3))
+            p.setPen(pg.mkPen(up if c[x] >= o[x] else dn, width=1, cosmetic=True))
             p.drawLine(QPointF(x, l[x]), QPointF(x, h[x]))
             p.drawLine(QPointF(x - t, o[x]), QPointF(x, o[x]))      # open tick (left)
             p.drawLine(QPointF(x, c[x]), QPointF(x + t, c[x]))      # close tick (right)
@@ -232,12 +232,27 @@ class ChartView(QWidget):
         bar.addStretch()
         lay.addLayout(bar)
 
+        self._chips: list[QPushButton] = []
+        self._chip_cfg: list[tuple[str, int]] = []      # ("mas", index) | ("vol", 0) per visible chip
+        chips_row = QHBoxLayout()
+        chips_row.setSpacing(2)
+        chips_row.setContentsMargins(0, 0, 0, 0)
+        for _ in range(MAX_MAS + 1):
+            b = QPushButton()
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setFlat(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.hide()
+            b.clicked.connect(lambda _=False, btn=b: self._toggle_chip(btn))
+            chips_row.addWidget(b)
+            self._chips.append(b)
+        chips_row.addStretch()
         self.legend = QLabel("")
         self.legend.setFont(theme.mono_font(11))
         self.legend.setTextFormat(Qt.TextFormat.RichText)
-        self.legend.setMinimumHeight(36)
-        self.legend.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.legend.setMinimumHeight(18)
         lay.addWidget(self.legend)
+        lay.addLayout(chips_row)
 
         self.glw = pg.GraphicsLayoutWidget()
         lay.addWidget(self.glw, 1)
@@ -245,7 +260,7 @@ class ChartView(QWidget):
         self.price = self.glw.addPlot(row=0, col=0)
         self.vol = self.glw.addPlot(row=1, col=0, axisItems={"bottom": self.axis,
                                                               "right": _VolAxis(orientation="right")})
-        self.glw.ci.layout.setRowStretchFactor(0, 5)
+        self.glw.ci.layout.setRowStretchFactor(0, 4)
         self.glw.ci.layout.setRowStretchFactor(1, 1)
         self.glw.ci.layout.setSpacing(2)
         for p in (self.price, self.vol):
@@ -307,6 +322,43 @@ class ChartView(QWidget):
         if tf == self.tf:
             self._sync_controls()
             self._render()
+
+    def _toggle_chip(self, btn: QPushButton) -> None:
+        idx = self._chips.index(btn)
+        if idx >= len(self._chip_cfg):
+            return
+        kind, i = self._chip_cfg[idx]
+        cfg = settings.get(self.tf)
+        item = cfg["mas"][i] if kind == "mas" else cfg["vol_ma"]
+        item["on"] = not item["on"]
+        settings.set(self.tf, cfg)
+
+    def _refresh_chips(self, i: int | None = None) -> None:
+        """One chip per configured line: eye icon toggles it, text shows name + value at the cursor."""
+        cfg = settings.get(self.tf)
+        entries = [("mas", k, m) for k, m in enumerate(cfg["mas"])] + [("vol", 0, cfg["vol_ma"])]
+        self._chip_cfg = [(k, j) for k, j, _ in entries]
+        series = {id_: ys for id_, (_, _, ys) in enumerate(self._ma_series)}
+        shown = 0
+        for btn, (kind, j, m) in zip(self._chips, entries):
+            name = f"{'Vol ' if kind == 'vol' else ''}{m['kind']} {m['period']}"
+            val = ""
+            if m["on"] and self._df is not None and i is not None:
+                ys = moving_average(self._v if kind == "vol" else self._c, m["kind"], m["period"])
+                if 0 <= i < len(ys) and not np.isnan(ys[i]):
+                    v = ys[i]
+                    val = f"  {v/1e5:,.2f}L" if (kind == "vol" and v >= 1e5) else f"  {v:,.2f}" if kind != "vol" else f"  {v:,.0f}"
+            on = m["on"]
+            btn.setText(f"{'👁' if on else '◌'}  {name}{val}")
+            col = m["color"] if on else theme.TEXT_DIM
+            btn.setStyleSheet(f"QPushButton{{color:{col};border:none;padding:1px 6px;"
+                              f"background:transparent;font-size:11px;{'' if on else 'text-decoration:line-through;'}}}"
+                              f"QPushButton:hover{{background:{theme.BG_HOVER};border-radius:4px;}}")
+            btn.setToolTip(("Hide " if on else "Show ") + name)
+            btn.show()
+            shown += 1
+        for btn in self._chips[shown:]:
+            btn.hide()
 
     def _open_indicators(self) -> None:
         if self._dialog is None:             # created once, then reused
@@ -442,7 +494,10 @@ class ChartView(QWidget):
         pad = (ymax - ymin) * 0.08 or ymax * 0.02 or 1
         self._block = True
         self.price.setYRange(ymin - pad, ymax + pad, padding=0)
-        self.vol.setYRange(0, float(np.nanmax(self._v[lo:hi])) * 1.15 or 1, padding=0)
+        vis = self._v[lo:hi]
+        vmax = float(np.nanmax(vis))
+        typical = float(np.nanpercentile(vis, 95)) * 1.8      # one huge spike shouldn't flatten every other bar
+        self.vol.setYRange(0, (min(vmax, typical) if typical > 0 else vmax) * 1.1 or 1, padding=0)
         self._block = False
 
     # -- crosshair / legend -----------------------------------------------------
@@ -491,16 +546,8 @@ class ChartView(QWidget):
                  f"L <span style='color:{col}'>{l:,.2f}</span> &nbsp;C <span style='color:{col}'>{c:,.2f}</span> &nbsp;"
                  f"<span style='color:{col}'>{theme.fmt_pct(chg)}</span> &nbsp;"
                  f"<span style='color:{dim}'>Vol {vol}</span>")
-        parts = []
-        for label, color, ys in self._ma_series:
-            if i < len(ys) and not np.isnan(ys[i]):
-                parts.append(f"<span style='color:{color}'>{label} {ys[i]:,.2f}</span>")
-        vm = getattr(self, "_vol_ma", None)
-        if vm and i < len(vm[2]) and not np.isnan(vm[2][i]):
-            vv = vm[2][i]
-            parts.append(f"<span style='color:{vm[1]}'>{vm[0]} {vv/1e5:,.2f}L</span>" if vv >= 1e5
-                         else f"<span style='color:{vm[1]}'>{vm[0]} {vv:,.0f}</span>")
-        self.legend.setText(line1 + ("<br>" + " &nbsp; ".join(parts) if parts else ""))
+        self.legend.setText(line1)
+        self._refresh_chips(i)
 
     def _clicked(self, ev) -> None:
         self.setFocus()
