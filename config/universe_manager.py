@@ -36,6 +36,7 @@ class StockRecord(NamedTuple):
 UNIVERSE_FILES: dict[str, str] = {
     "nifty50":  "nifty50.csv",
     "nifty500": "nifty500.csv",
+    "niftytotal": "niftytotal.csv",
     "custom":   "custom.csv",
     "ipo":      "ipo.csv",
 }

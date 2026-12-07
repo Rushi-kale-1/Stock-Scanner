@@ -96,7 +96,7 @@ def resolve_symbols(universe_key: str) -> list[str]:
 
 def universe_choices() -> list[tuple[str, str]]:
     """(label, key) pairs for every selectable universe."""
-    labels = {"nifty50": "Nifty 50", "nifty500": "Nifty 500",
+    labels = {"nifty50": "Nifty 50", "nifty500": "Nifty 500", "niftytotal": "Nifty Total Market",
               "custom": "Custom watchlist", "ipo": "IPO stocks"}
     out = [(labels.get(k, k), k) for k in list_universes()]
     from ui import watchlist

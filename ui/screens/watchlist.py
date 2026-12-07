@@ -48,7 +48,7 @@ class WatchlistScreen(QWidget):
         self._quotes: dict = {}
         self._names: dict[str, str] = {}
         self._by_clean: dict[str, str] = {}
-        self._market: dict[str, list[str]] = {"Nifty 50": [], "Nifty 500": [], "Indices": [s for s, _ in INDICES]}
+        self._market: dict[str, list[str]] = {"Nifty 50": [], "Nifty 500": [], "Total Market": [], "Indices": [s for s, _ in INDICES]}
         self._loading = False
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
@@ -176,7 +176,8 @@ class WatchlistScreen(QWidget):
     def _load_markets(self) -> None:
         def load(_p):
             return {"Nifty 50": [r["symbol"] for r in services.universe_records("nifty50")],
-                    "Nifty 500": [r["symbol"] for r in services.universe_records("nifty500")]}
+                    "Nifty 500": [r["symbol"] for r in services.universe_records("nifty500")],
+                    "Total Market": [r["symbol"] for r in services.universe_records("niftytotal")]}
         run_task(load, on_done=self._markets_loaded)
 
     def _markets_loaded(self, lists: dict) -> None:
