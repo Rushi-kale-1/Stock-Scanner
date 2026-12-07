@@ -71,6 +71,15 @@ QMenu::item:selected {{ background: {ACCENT}; }}
 QGroupBox {{ border: 1px solid {BORDER}; border-radius: 8px; margin-top: 10px; padding-top: 8px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; color: {TEXT_DIM}; }}
 
+/* Tabs */
+QTabWidget::pane {{ border: none; }}
+QTabBar::tab {{
+    background: transparent; color: {TEXT_DIM}; padding: 7px 14px; margin-right: 2px;
+    border-bottom: 2px solid transparent;
+}}
+QTabBar::tab:hover {{ color: {TEXT}; }}
+QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; }}
+
 /* Cards */
 QFrame#card {{
     background: {BG_PANEL}; border: 1px solid {BORDER}; border-radius: 10px;
@@ -130,6 +139,12 @@ QToolTip {{ background: {BG_RAISED}; color: {TEXT}; border: 1px solid {BORDER}; 
 def clean_symbol(symbol: str) -> str:
     """'RELIANCE.NS' -> 'RELIANCE'."""
     return symbol.removesuffix(".NS").removesuffix(".BO")
+
+
+def display_symbol(symbol: str) -> str:
+    """Ticker for stocks, plain name for indices ('^NSEBANK' -> 'Nifty Bank')."""
+    from config.indices import INDEX_NAMES
+    return INDEX_NAMES.get(symbol) or clean_symbol(symbol)
 
 
 def fmt_indian(value: float, decimals: int = 2) -> str:

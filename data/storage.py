@@ -343,7 +343,7 @@ def count_prices(conn: sqlite3.Connection, symbol: str | None = None) -> int:
     if symbol:
         row = conn.execute("SELECT COUNT(*) FROM daily_prices WHERE symbol=?", (symbol,)).fetchone()
     else:
-        row = conn.execute("SELECT COUNT(*) FROM daily_prices").fetchone()
+        row = conn.execute("SELECT COUNT(*) FROM daily_prices WHERE symbol NOT LIKE '^%' AND symbol NOT LIKE 'NIFTY!_%' ESCAPE '!'").fetchone()
     return row[0]
 
 
@@ -462,16 +462,17 @@ def get_execution_history(
 
 def get_db_stats(conn: sqlite3.Connection) -> dict[str, Any]:
     """Return summary statistics for the database status screen."""
-    total_stocks = conn.execute("SELECT COUNT(*) FROM stocks WHERE is_active=1").fetchone()[0]
-    total_prices = conn.execute("SELECT COUNT(*) FROM daily_prices").fetchone()[0]
+    total_stocks = conn.execute("SELECT COUNT(*) FROM stocks WHERE is_active=1 AND symbol NOT LIKE '^%' AND symbol NOT LIKE 'NIFTY!_%' ESCAPE '!'").fetchone()[0]
+    total_prices = conn.execute("SELECT COUNT(*) FROM daily_prices WHERE symbol NOT LIKE '^%' AND symbol NOT LIKE 'NIFTY!_%' ESCAPE '!'").fetchone()[0]
     date_range = conn.execute(
-        "SELECT MIN(trading_date), MAX(trading_date) FROM daily_prices"
+        "SELECT MIN(trading_date), MAX(trading_date) FROM daily_prices WHERE symbol NOT LIKE '^%' AND symbol NOT LIKE 'NIFTY!_%' ESCAPE '!'"
     ).fetchone()
 
     stale_count = conn.execute(
         """
         SELECT COUNT(*) FROM sync_status
         WHERE last_sync_status IN ('stale', 'failed', 'incomplete_coverage', 'missing_sessions')
+          AND symbol NOT LIKE '^%' AND symbol NOT LIKE 'NIFTY!_%' ESCAPE '!'
         """
     ).fetchone()[0]
 

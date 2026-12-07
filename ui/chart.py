@@ -24,11 +24,11 @@ from datetime import timedelta
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPicture, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QSplitter,
-    QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea,
+    QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from config import user_prefs
@@ -178,6 +178,13 @@ class _VolAxis(pg.AxisItem):
                 else f"{v/1e3:g}K" if v >= 1e3 else f"{v:g}" for v in values]
 
 
+def _flex_label(lb: QLabel) -> QLabel:
+    """Long text must be clipped, never allowed to widen the window."""
+    lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    lb.setMinimumWidth(0)
+    return lb
+
+
 def _small_btn(text: str, width: int | None = None, tip: str = "") -> QPushButton:
     b = QPushButton(text)
     b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -236,7 +243,8 @@ class ChartView(QWidget):
 
         self._chips: list[QPushButton] = []
         self._chip_cfg: list[tuple[str, int]] = []      # ("mas", index) | ("vol", 0) per visible chip
-        chips_row = QHBoxLayout()
+        chips_box = QWidget()
+        chips_row = QHBoxLayout(chips_box)
         chips_row.setSpacing(2)
         chips_row.setContentsMargins(0, 0, 0, 0)
         for _ in range(MAX_MAS + 1):
@@ -249,12 +257,21 @@ class ChartView(QWidget):
             chips_row.addWidget(b)
             self._chips.append(b)
         chips_row.addStretch()
+        chips_scroll = QScrollArea()                    # keeps a long chip row from widening the window
+        chips_scroll.setWidget(chips_box)
+        chips_scroll.setWidgetResizable(True)
+        chips_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        chips_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        chips_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        chips_scroll.setFixedHeight(30)
+        chips_scroll.setStyleSheet("QScrollArea{background:transparent;} QScrollBar:horizontal{height:6px;}")
         self.legend = QLabel("")
         self.legend.setFont(theme.mono_font(11))
         self.legend.setTextFormat(Qt.TextFormat.RichText)
         self.legend.setMinimumHeight(18)
+        _flex_label(self.legend)
         lay.addWidget(self.legend)
-        lay.addLayout(chips_row)
+        lay.addWidget(chips_scroll)
 
         self.glw = pg.GraphicsLayoutWidget()
         lay.addWidget(self.glw, 1)
@@ -305,6 +322,9 @@ class ChartView(QWidget):
         self.glw.scene().sigMouseClicked.connect(self._clicked)
         settings.changed.connect(self._on_settings)
         self._sync_controls()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(280, 240)
 
     # -- controls ------------------------------------------------------------
     def _sync_controls(self) -> None:
@@ -584,6 +604,8 @@ class ChartPanel(QWidget):
         self.title.setObjectName("sectionTitle")
         self.sub = QLabel("")
         self.sub.setObjectName("dim")
+        _flex_label(self.title)
+        _flex_label(self.sub)
         col.addWidget(self.title)
         col.addWidget(self.sub)
         head.addLayout(col, 1)
@@ -641,6 +663,9 @@ class ChartPanel(QWidget):
                         ("Shift+Left", lambda: self._pan(-50)), ("Shift+Right", lambda: self._pan(50))):
             QShortcut(QKeySequence(key), self, activated=fn,
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(320, 300)
 
     # -- watchlist button -------------------------------------------------------
     def _update_watch_btn(self) -> None:
@@ -715,7 +740,7 @@ class ChartPanel(QWidget):
     def show_data(self, d: dict, name: str = "") -> None:
         self._daily = d
         self._symbol = d["symbol"]
-        self.title.setText(f"{theme.clean_symbol(d['symbol'])}  {name}".strip())
+        self.title.setText(f"{theme.display_symbol(d['symbol'])}  {'' if name == theme.display_symbol(d['symbol']) else name}".strip())
         self._update_watch_btn()
         if not d["dates"]:
             for v in self._views:
@@ -797,6 +822,9 @@ class ChartHost(QWidget):
         self._debounce.setInterval(60)       # holding ↑/↓ shouldn't fire a load per row
         self._debounce.timeout.connect(self._load)
 
+    def minimumSizeHint(self) -> QSize:
+        return QSize(320, 300)
+
     def show_symbol(self, symbol: str, name: str = "") -> None:
         self._pending = (symbol, name)
         self._debounce.start()
@@ -813,7 +841,7 @@ class ChartHost(QWidget):
         self._req += 1
         req = self._req
         if self._win_open:
-            self._win.setWindowTitle(f"{theme.clean_symbol(symbol)}  {name}")
+            self._win.setWindowTitle(f"{theme.display_symbol(symbol)}  {name}")
         self._run_task(lambda _p: self._services.load_chart(symbol),
                        on_done=lambda d, n=name, q=req: q == self._req and self.panel.show_data(d, n))
 

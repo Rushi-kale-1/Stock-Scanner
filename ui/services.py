@@ -129,6 +129,9 @@ def company_lookup() -> dict[str, dict]:
                     cur["sector"] = cur["sector"] or r.sector
             except Exception:
                 continue
+        from config.indices import INDICES
+        for sym, name in INDICES:
+            _company_cache[sym] = {"company_name": name, "sector": "Index"}
     return _company_cache
 
 
@@ -385,6 +388,9 @@ def all_sync_symbols() -> list[str]:
                 seen[s] = None
         except Exception:
             continue
+    from config.indices import INDICES
+    for sym, _name in INDICES:
+        seen[sym] = None
     for s in watchlist.all_symbols():
         seen[s] = None
     return list(seen)
@@ -428,3 +434,10 @@ def has_prices(symbol: str) -> bool:
         return conn.execute("SELECT 1 FROM daily_prices WHERE symbol=? LIMIT 1", (symbol,)).fetchone() is not None
     finally:
         conn.close()
+
+
+def startup_state() -> dict:
+    """What the startup sync needs to know: hours since last sync, and indices with no prices yet."""
+    from config.indices import INDICES
+    missing = [sym for sym, _ in INDICES if not has_prices(sym)]
+    return {"age": last_sync_age_hours(), "missing_indices": missing}

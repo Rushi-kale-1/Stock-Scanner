@@ -252,13 +252,21 @@ class MainWindow(QMainWindow):
     def _maybe_autosync(self) -> None:
         if os.environ.get("STOCK_SCREENER_NO_SYNC") or not user_prefs.get("auto_sync"):
             return
-        run_task(lambda _p: services.last_sync_age_hours(), on_done=self._autosync_decide)
+        run_task(lambda _p: services.startup_state(), on_done=self._autosync_decide)
 
-    def _autosync_decide(self, age) -> None:
-        if age is not None and age < 4:
+    def _autosync_decide(self, state: dict) -> None:
+        age, missing = state["age"], state["missing_indices"]
+        stale = age is None or age >= 4
+        if missing:        # first run with indices: fetch their history now, even if stocks are fresh
+            self._start_sync("Fetching Nifty indices",
+                             lambda p: services.sync_symbols(missing, "5y", p),
+                             then=(lambda: self._autosync_decide({"age": age, "missing_indices": []})) if stale else None)
+            return
+        if not stale:
             self.flash(f"Prices synced {age:.1f} h ago")
             return
-        self._start_sync("Syncing all universes", lambda p: services.sync_all(user_prefs.get("sync_lookback") or "1y", p))
+        self._start_sync("Syncing all universes",
+                         lambda p: services.sync_all(user_prefs.get("sync_lookback") or "1y", p))
 
     def _watch_added(self, symbol: str) -> None:
         """A stock was added to a watchlist: make sure it has prices."""
@@ -267,9 +275,10 @@ class MainWindow(QMainWindow):
         run_task(check, on_done=lambda s: s and not self._syncing and self._start_sync(
             f"Fetching {theme.clean_symbol(s)}", lambda p: services.sync_symbols([s], "2y", p)))
 
-    def _start_sync(self, label: str, fn) -> None:
+    def _start_sync(self, label: str, fn, then=None) -> None:
         if self._syncing:
             return
+        self._then = then
         self._syncing = True
         self.data.set_external_busy(True)
         self.sync_label.setText(label + "…")
@@ -286,6 +295,9 @@ class MainWindow(QMainWindow):
         self._end_sync()
         self.flash(f"Sync done: {r['successful']} ok, {r['failed']} failed, {r['inserted']:,} new rows")
         self.refresh()
+        then, self._then = getattr(self, "_then", None), None
+        if then:
+            then()
 
     def _sync_failed(self, err: str) -> None:
         self._end_sync()
