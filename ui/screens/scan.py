@@ -193,6 +193,7 @@ class ScanScreen(QWidget):
         root.addStretch()
 
         self.scanner.currentIndexChanged.connect(self._scanner_changed)
+        self.scanner.activated.connect(lambda _i: user_prefs.set("last_scanner", self.scanner.currentData()))
         QShortcut(QKeySequence("Ctrl+R"), self, activated=self._run)
         self.reload()
 
@@ -211,7 +212,8 @@ class ScanScreen(QWidget):
             self.universe.addItem(label, key)
         want = cur or user_prefs.get("last_universe") or user_prefs.get("default_universe")
         self.universe.setCurrentIndex(max(self.universe.findData(want), 0))
-        self.select_scanner(keep or (self._infos[0]["id"] if self._infos else None))
+        last = user_prefs.get("last_scanner")
+        self.select_scanner(keep or (last if self.scanner.findData(last) >= 0 else None) or (self._infos[0]["id"] if self._infos else None))
 
     def select_scanner(self, scanner_id: str | None) -> None:
         i = self.scanner.findData(scanner_id)

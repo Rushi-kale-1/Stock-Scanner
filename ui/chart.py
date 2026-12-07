@@ -194,6 +194,8 @@ def _small_btn(text: str, width: int | None = None, tip: str = "") -> QPushButto
 # ---------------------------------------------------------------------------
 
 class ChartView(QWidget):
+    tf_changed = Signal()
+
     def __init__(self, tf: str = "D"):
         super().__init__()
         self.tf = tf
@@ -314,6 +316,7 @@ class ChartView(QWidget):
         self.tf = self.tf_combo.currentData()
         self._sync_controls()
         self._load()
+        self.tf_changed.emit()
 
     def _type_changed(self) -> None:
         settings.set_type(self.tf, self.type_combo.currentData())
@@ -608,7 +611,11 @@ class ChartPanel(QWidget):
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         lay.addWidget(self.splitter, 1)
-        self._pool = [ChartView(tf) for tf in DEFAULT_TFS]
+        saved = user_prefs.get("chart_tfs")
+        tfs = saved if isinstance(saved, list) and len(saved) == 3 and all(t in TF_LABEL for t in saved) else DEFAULT_TFS
+        self._pool = [ChartView(tf) for tf in tfs]
+        for v in self._pool:
+            v.tf_changed.connect(self._save_tfs)
         for v in self._pool:
             v.hide()
             self.splitter.addWidget(v)
@@ -662,6 +669,9 @@ class ChartPanel(QWidget):
         menu.exec(self.watch_more.mapToGlobal(self.watch_more.rect().bottomLeft()))
 
     # -- layout ---------------------------------------------------------------
+    def _save_tfs(self) -> None:
+        user_prefs.set("chart_tfs", [v.tf for v in self._pool])
+
     def _pan(self, bars: int) -> None:
         for v in self._views:
             v.pan(bars)

@@ -72,6 +72,8 @@ class SettingsScreen(QWidget):
         self._status("Settings saved")
 
     def _reset(self) -> None:
-        user_prefs.save(dict(user_prefs.DEFAULTS))
+        prefs = user_prefs.load()
+        prefs.update(user_prefs.DEFAULTS)       # only the settings on this screen; keep chart/window state
+        user_prefs.save(prefs)
         self._load()
         self._status("Preferences reset to defaults")

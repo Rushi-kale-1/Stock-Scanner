@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
@@ -109,7 +109,29 @@ class MainWindow(QMainWindow):
         refresh.triggered.connect(self.refresh)
         self.addAction(refresh)
 
+        self._restore_state()
         self.refresh()
+
+    # ---- remember window + last screen ------------------------------------------------
+    def _restore_state(self) -> None:
+        try:
+            st = user_prefs.get("window_state") or {}
+            if st.get("geometry"):
+                self.restoreGeometry(QByteArray.fromBase64(st["geometry"].encode()))
+            if st.get("screen") in NAV:
+                self.sidebar.setCurrentRow(NAV.index(st["screen"]))
+        except Exception:
+            pass                      # a bad saved state must never block startup
+
+    def closeEvent(self, ev) -> None:
+        try:
+            user_prefs.set("window_state", {
+                "geometry": bytes(self.saveGeometry().toBase64()).decode(),
+                "screen": NAV[self.stack.currentIndex()],
+            })
+        except Exception:
+            pass
+        super().closeEvent(ev)
 
     # ------------------------------------------------------------------
     def _go(self, name: str) -> None:
