@@ -87,6 +87,12 @@ class DataScreen(QWidget):
             self.lookback.setCurrentIndex(i)
         self._toggle_range()
 
+    def set_external_busy(self, busy: bool) -> None:
+        """Disable manual updates while the startup sync is writing to the database."""
+        self._ext_busy = busy
+        self.btn.setEnabled(not busy)
+        self.label.setText("Background sync in progress…" if busy else "")
+
     def _toggle_range(self) -> None:
         self.form.setRowVisible(self.range_row, self.lookback.currentData() == "custom")
 
@@ -114,7 +120,7 @@ class DataScreen(QWidget):
         self.label.setText(f"Fetching {sym.removesuffix('.NS')}")
 
     def _done(self, r: dict) -> None:
-        self.btn.setEnabled(True)
+        self.btn.setEnabled(not getattr(self, '_ext_busy', False))
         self.bar.hide()
         self.label.setText("Finished.")
         for line in (f"Symbols: {r['total']}   ✓ synced {r['successful']}   ✗ failed {r['failed']}   ⚠ partial {r['partial']}",

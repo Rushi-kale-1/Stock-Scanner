@@ -57,6 +57,20 @@ QListWidget#sidebar::item {{
 QListWidget#sidebar::item:hover {{ background: {BG_HOVER}; color: {TEXT}; }}
 QListWidget#sidebar::item:selected {{ background: {BG_RAISED}; color: {TEXT}; }}
 
+/* Dialogs */
+QDialog, QMessageBox, QInputDialog, QColorDialog {{ background: {BG_PANEL}; }}
+QSpinBox {{
+    background: {BG_RAISED}; border: 1px solid {BORDER}; border-radius: 6px;
+    padding: 5px 8px; min-height: 20px;
+}}
+QSpinBox:disabled {{ color: {TEXT_DIM}; }}
+QCheckBox {{ spacing: 8px; }}
+QMenu {{ background: {BG_RAISED}; border: 1px solid {BORDER}; padding: 4px; }}
+QMenu::item {{ padding: 6px 18px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {ACCENT}; }}
+QGroupBox {{ border: 1px solid {BORDER}; border-radius: 8px; margin-top: 10px; padding-top: 8px; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 10px; color: {TEXT_DIM}; }}
+
 /* Cards */
 QFrame#card {{
     background: {BG_PANEL}; border: 1px solid {BORDER}; border-radius: 10px;

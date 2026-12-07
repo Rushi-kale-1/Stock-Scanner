@@ -17,11 +17,16 @@ from ui.screens.history import HistoryScreen
 from ui.screens.results import ResultsScreen
 from ui.screens.scan import ScanScreen
 from ui.screens.universes import UniversesScreen
+from ui.screens.watchlist import WatchlistScreen
+from ui import services, watchlist
+import os
+from config import user_prefs
+from PySide6.QtWidgets import QProgressBar
 from ui.screens.settings import SettingsScreen
 from ui.services import data_age_days, load_overview
 from ui.workers import run_task
 
-NAV = ["Dashboard", "Scan", "Results", "History", "Data", "Universes", "Database", "Settings"]
+NAV = ["Dashboard", "Watchlist", "Scan", "Results", "History", "Data", "Universes", "Database", "Settings"]
 
 
 class MainWindow(QMainWindow):
@@ -51,12 +56,13 @@ class MainWindow(QMainWindow):
         self.database = DatabaseScreen()
         self.settings = SettingsScreen(self.flash)
         self.scan = ScanScreen(self.flash)
+        self.watch = WatchlistScreen(self.flash)
         self.results = ResultsScreen(self.flash)
         self.history = HistoryScreen(self.flash)
         self.data = DataScreen(self.flash, self.refresh)
         self.universes = UniversesScreen(self.flash, self._universes_changed)
         screens = {
-            "Dashboard": self.dashboard, "Scan": self.scan, "Results": self.results,
+            "Dashboard": self.dashboard, "Watchlist": self.watch, "Scan": self.scan, "Results": self.results,
             "History": self.history, "Data": self.data, "Universes": self.universes,
             "Database": self.database, "Settings": self.settings,
         }
@@ -77,6 +83,19 @@ class MainWindow(QMainWindow):
         self.status_msg = QLabel("")
         sb = self.statusBar()
         sb.addWidget(self.status_data)
+        self.sync_bar = QProgressBar()
+        self.sync_bar.setFixedWidth(160)
+        self.sync_bar.setFixedHeight(10)
+        self.sync_bar.setTextVisible(False)
+        self.sync_bar.setStyleSheet("QProgressBar{background:#1F232C;border:none;border-radius:5px}"
+                                    "QProgressBar::chunk{background:#2962FF;border-radius:5px}")
+        self.sync_bar.hide()
+        self.sync_label = QLabel("")
+        sb.addWidget(self.sync_label)
+        sb.addWidget(self.sync_bar)
+        self._syncing = False
+        self._sync_started = False
+        watchlist.store.added.connect(self._watch_added)
         sb.addPermanentWidget(self.status_msg)
 
         # Cmd+1..8 jump between screens; Cmd+Shift+R refreshes
@@ -129,6 +148,59 @@ class MainWindow(QMainWindow):
                 f" · {s['total_stocks']:,} symbols") if latest else "No price data yet"
         self.status_data.setText(text)
         self.flash("Ready")
+        self.watch.reload()
+        if not self._sync_started:
+            self._sync_started = True
+            self._maybe_autosync()
+
+    # ---- startup sync --------------------------------------------------------------
+    def _maybe_autosync(self) -> None:
+        if os.environ.get("STOCK_SCREENER_NO_SYNC") or not user_prefs.get("auto_sync"):
+            return
+        run_task(lambda _p: services.last_sync_age_hours(), on_done=self._autosync_decide)
+
+    def _autosync_decide(self, age) -> None:
+        if age is not None and age < 4:
+            self.flash(f"Prices synced {age:.1f} h ago")
+            return
+        self._start_sync("Syncing all universes", lambda p: services.sync_all(user_prefs.get("sync_lookback") or "1y", p))
+
+    def _watch_added(self, symbol: str) -> None:
+        """A stock was added to a watchlist: make sure it has prices."""
+        def check(_p):
+            return None if services.has_prices(symbol) else symbol
+        run_task(check, on_done=lambda s: s and not self._syncing and self._start_sync(
+            f"Fetching {theme.clean_symbol(s)}", lambda p: services.sync_symbols([s], "2y", p)))
+
+    def _start_sync(self, label: str, fn) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        self.data.set_external_busy(True)
+        self.sync_label.setText(label + "…")
+        self.sync_bar.setRange(0, 0)
+        self.sync_bar.show()
+        run_task(fn, on_done=self._sync_done, on_error=self._sync_failed, on_progress=self._sync_progress)
+
+    def _sync_progress(self, cur: int, total: int, sym: str) -> None:
+        self.sync_bar.setRange(0, max(total, 1))
+        self.sync_bar.setValue(cur)
+        self.sync_label.setText(f"Syncing prices {cur}/{total}  {sym.removesuffix('.NS')}")
+
+    def _sync_done(self, r: dict) -> None:
+        self._end_sync()
+        self.flash(f"Sync done: {r['successful']} ok, {r['failed']} failed, {r['inserted']:,} new rows")
+        self.refresh()
+
+    def _sync_failed(self, err: str) -> None:
+        self._end_sync()
+        self.flash("Sync failed: " + err.splitlines()[0])
+
+    def _end_sync(self) -> None:
+        self._syncing = False
+        self.data.set_external_busy(False)
+        self.sync_bar.hide()
+        self.sync_label.setText("")
 
     def _on_error(self, err: str) -> None:
         self.status_msg.setText("Could not load data")

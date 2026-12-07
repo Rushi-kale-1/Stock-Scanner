@@ -21,6 +21,8 @@ DEFAULTS: dict[str, Any] = {
     "default_lookback":  "1y",
     "last_universe":     "nifty500",
     "last_lookback":     "1y",
+    "auto_sync":         True,
+    "sync_lookback":     "1y",
 }
 
 

@@ -88,6 +88,9 @@ def resolve_symbols(universe_key: str) -> list[str]:
     """Symbols for a built-in universe key, or an exported CSV 'file:<path>'."""
     if universe_key.startswith("file:"):
         return [r.symbol for r in load_universe_file(universe_key[5:])]
+    if universe_key.startswith("watch:"):
+        from ui import watchlist
+        return watchlist.symbols(universe_key[6:])
     return load_symbols(universe_key)
 
 
@@ -96,6 +99,8 @@ def universe_choices() -> list[tuple[str, str]]:
     labels = {"nifty50": "Nifty 50", "nifty500": "Nifty 500",
               "custom": "Custom watchlist", "ipo": "IPO stocks"}
     out = [(labels.get(k, k), k) for k in list_universes()]
+    from ui import watchlist
+    out += [(f"Watchlist: {n}", f"watch:{n}") for n in watchlist.names()]
     for f in list_exported_universe_files()[:10]:
         out.append((f"Export: {f.name}", f"file:{f}"))
     return out
@@ -339,5 +344,87 @@ def delete_runs(execution_ids: list[str] | None = None) -> int:
                     n += conn.execute(
                         "DELETE FROM scanner_execution_history WHERE execution_id=?", (eid,)).rowcount
         return n
+    finally:
+        conn.close()
+
+
+# ===========================================================================
+# Watchlist + startup sync
+# ===========================================================================
+
+def symbol_catalog() -> list[tuple[str, str]]:
+    """(symbol, company) for every stock we know about, for search-as-you-type."""
+    return sorted((sym, info.get("company_name", "")) for sym, info in company_lookup().items())
+
+
+def quotes(symbols: list[str]) -> dict[str, tuple[float, float, float]]:
+    """symbol -> (last close, change, change %). Missing symbols are omitted."""
+    conn = storage.get_connection(DATABASE_PATH)
+    out = {}
+    try:
+        for s in symbols:
+            rows = conn.execute(
+                "SELECT close FROM daily_prices WHERE symbol=? ORDER BY trading_date DESC LIMIT 2",
+                (s,)).fetchall()
+            if rows and rows[0][0]:
+                last = float(rows[0][0])
+                prev = float(rows[1][0]) if len(rows) > 1 and rows[1][0] else None
+                out[s] = (last, last - prev if prev else 0.0, (last / prev - 1) * 100 if prev else 0.0)
+    finally:
+        conn.close()
+    return out
+
+
+def all_sync_symbols() -> list[str]:
+    """Every built-in universe plus every watchlist, de-duplicated."""
+    from ui import watchlist
+    seen: dict[str, None] = {}
+    for key in list_universes():
+        try:
+            for s in load_symbols(key):
+                seen[s] = None
+        except Exception:
+            continue
+    for s in watchlist.all_symbols():
+        seen[s] = None
+    return list(seen)
+
+
+def last_sync_age_hours() -> float | None:
+    conn = storage.get_connection(DATABASE_PATH)
+    try:
+        ts = conn.execute("SELECT MAX(last_sync_timestamp) FROM sync_status").fetchone()[0]
+    finally:
+        conn.close()
+    if not ts:
+        return None
+    try:
+        from datetime import timezone
+        t = datetime.fromisoformat(str(ts))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - t).total_seconds() / 3600
+    except ValueError:
+        return None
+
+
+def sync_symbols(symbols: list[str], lookback_key: str, progress) -> dict:
+    """Incremental price update for an explicit symbol list."""
+    with DataManager() as dm:
+        summary = dm.update(symbols, lookback_key=lookback_key,
+                            progress_callback=lambda sym, cur, tot: progress(cur, tot, sym))
+    return {"total": summary.total, "successful": summary.successful, "failed": summary.failed,
+            "partial": summary.partial, "inserted": summary.total_inserted,
+            "updated": summary.total_updated, "latest_market_date": summary.latest_market_date}
+
+
+def sync_all(lookback_key: str, progress) -> dict:
+    return sync_symbols(all_sync_symbols(), lookback_key, progress)
+
+
+def has_prices(symbol: str) -> bool:
+    conn = storage.get_connection(DATABASE_PATH)
+    try:
+        return conn.execute("SELECT 1 FROM daily_prices WHERE symbol=? LIMIT 1", (symbol,)).fetchone() is not None
     finally:
         conn.close()

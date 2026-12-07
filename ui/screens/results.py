@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
 from ui import services, theme
-from ui.chart import ChartPanel, ChartWindow
+from ui.chart import ChartHost
 from ui.widgets import fill_table, make_table
 from ui.workers import run_task
 
@@ -60,33 +60,10 @@ class ResultsScreen(QWidget):
         self.table = make_table([], ())
         self.table.itemSelectionChanged.connect(self._selected)
         split.addWidget(self.table)
-        self.chart = ChartPanel()
+        self.chart = ChartHost()
         self.chart.step_requested.connect(self._step)
-        self.chart.pop_out_requested.connect(self._pop_out)
-        self.host = QWidget()
-        hl = QVBoxLayout(self.host)
-        hl.setContentsMargins(0, 0, 0, 0)
-        hl.addWidget(self.chart)
-        self.placeholder = QWidget()
-        pl = QVBoxLayout(self.placeholder)
-        pl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        msg = QLabel("The chart is open in its own window.\nUse ↑ / ↓ there to move through this list.")
-        msg.setObjectName("dim")
-        msg.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        back = QPushButton("Bring chart back")
-        back.clicked.connect(lambda: self._win_open and self._win.close())
-        pl.addWidget(msg)
-        pl.addWidget(back, alignment=Qt.AlignmentFlag.AlignCenter)
-        hl.addWidget(self.placeholder)
-        self.placeholder.hide()
+        self.host = self.chart
         split.addWidget(self.host)
-        self._win: ChartWindow | None = None
-        self._win_open = False
-        self._req = 0
-        self._debounce = QTimer(self)
-        self._debounce.setSingleShot(True)
-        self._debounce.setInterval(60)
-        self._debounce.timeout.connect(self._load_chart)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         split.setChildrenCollapsible(False)
@@ -145,8 +122,10 @@ class ResultsScreen(QWidget):
             self.table.setRowHidden(r, bool(text) and text not in hay)
 
     def _selected(self) -> None:
-        if self.table.selectedItems():
-            self._debounce.start()      # holding ↑/↓ shouldn't fire a load per row
+        full = self._current_symbol()
+        if full:
+            name = next((r.get("company", "") for r in self._rows if r["symbol"] == full), "")
+            self.chart.show_symbol(full, name)
 
     def _current_symbol(self) -> str | None:
         items = self.table.selectedItems()
@@ -154,18 +133,6 @@ class ResultsScreen(QWidget):
             return None
         sym = items[0].text()
         return next((r["symbol"] for r in self._rows if theme.clean_symbol(r["symbol"]) == sym), sym + ".NS")
-
-    def _load_chart(self) -> None:
-        full = self._current_symbol()
-        if not full:
-            return
-        name = next((r.get("company", "") for r in self._rows if r["symbol"] == full), "")
-        self._req += 1
-        req = self._req
-        if self._win_open:
-            self._win.setWindowTitle(f"{theme.clean_symbol(full)}  {name}")
-        run_task(lambda _p: services.load_chart(full),
-                 on_done=lambda d, n=name, q=req: q == self._req and self.chart.show_data(d, n))
 
     def _step(self, delta: int) -> None:
         """Move the selection to the previous / next visible row."""
@@ -178,32 +145,6 @@ class ResultsScreen(QWidget):
             pos = min(max(pos + delta, 0), len(rows) - 1)
         self.table.selectRow(rows[pos])
         self.table.scrollToItem(self.table.item(rows[pos], 0))
-
-    def _pop_out(self) -> None:
-        if self._win_open:
-            self._win.raise_()
-            return
-        if self._win is None:                # created once, then reused (never deleted)
-            self._win = ChartWindow()
-            self._win.closed.connect(self._dock)
-        self.host.layout().removeWidget(self.chart)
-        self._win.adopt(self.chart)
-        self._win_open = True
-        self.placeholder.show()
-        self._load_chart()
-        self._win.show()
-        self._win.raise_()
-        self.chart.setFocus()
-
-    def _dock(self) -> None:
-        if not self._win_open:
-            return
-        self._win_open = False
-        panel = self._win.release()
-        panel.set_popped(False)
-        self.host.layout().insertWidget(0, panel)
-        panel.show()
-        self.placeholder.hide()
 
     def _export(self, kind: str) -> None:
         if not self.run:
