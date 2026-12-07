@@ -1,0 +1,61 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+pip-wheel-metadata/
+
+# ---- Virtual environments ----
+.venv/
+.venv-*/
+venv/
+env/
+ENV/
+
+# ---- Testing / tooling caches ----
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ---- Secrets / local config ----
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+
+# ---- App data (generated or personal; too large for GitHub) ----
+database/*.db
+database/*.db-shm
+database/*.db-wal
+database/*.sqlite*
+!database/.gitkeep
+results/
+logs/
+*.log
+config/user_prefs.json
+scratch/
+
+# ---- Packaging (PyInstaller) ----
+*.spec
+*.app/
+
+# ---- macOS ----
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# ---- Editors ----
+.idea/
+.vscode/
+*.swp
+*~
