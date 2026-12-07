@@ -27,16 +27,34 @@ from pathlib import Path
 # A. Filesystem Paths
 # ===========================================================================
 
-PROJECT_ROOT   = Path(__file__).resolve().parent.parent
-CONFIG_DIR     = PROJECT_ROOT / "config"
+import shutil
+import sys
+
+if getattr(sys, "frozen", False):
+    # Packaged .app: code/resources are read-only inside the bundle; user data lives in
+    # ~/Library/Application Support/Stock Screener.
+    PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    DATA_ROOT = Path.home() / "Library" / "Application Support" / "Stock Screener"
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    DATA_ROOT = PROJECT_ROOT
+
+CONFIG_DIR     = DATA_ROOT / "config"
 UNIVERSE_DIR   = CONFIG_DIR / "universes"
-DATABASE_DIR   = PROJECT_ROOT / "database"
+DATABASE_DIR   = DATA_ROOT / "database"
 DATABASE_PATH  = DATABASE_DIR / "stock_data.db"
-RESULTS_DIR    = PROJECT_ROOT / "results"
+RESULTS_DIR    = DATA_ROOT / "results"
 CSV_DIR        = RESULTS_DIR / "csv"
 EXCEL_DIR      = RESULTS_DIR / "excel"
 LOG_DIR        = RESULTS_DIR / "logs"
 SCANNERS_DIR   = PROJECT_ROOT / "scanners"
+
+if DATA_ROOT != PROJECT_ROOT:
+    # Seed bundled universe CSVs into the user data dir (never overwrite edited files).
+    UNIVERSE_DIR.mkdir(parents=True, exist_ok=True)
+    for _f in (PROJECT_ROOT / "config" / "universes").glob("*.csv"):
+        if not (UNIVERSE_DIR / _f.name).exists():
+            shutil.copy2(_f, UNIVERSE_DIR / _f.name)
 
 
 # ===========================================================================

@@ -22,6 +22,8 @@ from ui.main_window import MainWindow
 
 def main() -> int:
     configure_logging()
+    from ui.screens.logs import install as install_log_capture
+    install_log_capture()
     DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = get_connection(DATABASE_PATH)
     init_database(conn)

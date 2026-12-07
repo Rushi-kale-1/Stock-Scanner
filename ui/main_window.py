@@ -25,10 +25,11 @@ import os
 from config import user_prefs
 from PySide6.QtWidgets import QProgressBar
 from ui.screens.settings import SettingsScreen
+from ui.screens.logs import LogsScreen
 from ui.services import data_age_days, load_overview
 from ui.workers import run_task
 
-NAV = ["Dashboard", "Watchlist", "Scan", "Results", "History", "Data", "Universes", "Database", "Settings"]
+NAV = ["Dashboard", "Watchlist", "Scan", "Results", "History", "Data", "Universes", "Database", "Logs", "Settings"]
 
 
 class MainWindow(QMainWindow):
@@ -57,6 +58,7 @@ class MainWindow(QMainWindow):
         self.dashboard = DashboardScreen()
         self.database = DatabaseScreen()
         self.settings = SettingsScreen(self.flash)
+        self.logs = LogsScreen()
         self.scan = ScanScreen(self.flash)
         self.watch = WatchlistScreen(self.flash)
         self.results = ResultsScreen(self.flash)
@@ -66,7 +68,7 @@ class MainWindow(QMainWindow):
         screens = {
             "Dashboard": self.dashboard, "Watchlist": self.watch, "Scan": self.scan, "Results": self.results,
             "History": self.history, "Data": self.data, "Universes": self.universes,
-            "Database": self.database, "Settings": self.settings,
+            "Database": self.database, "Logs": self.logs, "Settings": self.settings,
         }
         self.scan.finished.connect(self._show_run)
         self.scan.finished_many.connect(lambda _r: (self.refresh(), self._go("History")))
@@ -112,7 +114,7 @@ class MainWindow(QMainWindow):
         # Cmd+1..8 jump between screens; Cmd+Shift+R refreshes
         for i, name in enumerate(NAV):
             act = QAction(name, self)
-            act.setShortcut(QKeySequence(f"Ctrl+{i + 1}"))   # Ctrl == Cmd on macOS
+            act.setShortcut(QKeySequence(f"Ctrl+{i + 1}" if i < 9 else "Ctrl+0"))   # Ctrl == Cmd on macOS
             act.triggered.connect(lambda _=False, n=name: self._go(n))
             self.addAction(act)
         toggle = QAction("Pop out / in", self)
