@@ -8,6 +8,7 @@ Defaults
 Daily   : SMA 50 / 150 / 200 on price, SMA 50 on volume
 Weekly  : SMA 30 on price
 Monthly : none
+RS      : Minervini RS rating pane (Daily on, Weekly/Monthly off)
 """
 
 from __future__ import annotations
@@ -25,6 +26,13 @@ MA_COLORS = ["#F5A524", "#29B6F6", "#B388FF", "#66BB6A", "#EC407A", "#FFEE58"]
 MAX_MAS = 6
 
 
+RS_COLOR = "#26C6DA"
+
+
+def _rs(on: bool) -> dict:
+    return {"on": on, "color": RS_COLOR}
+
+
 def _ma(kind: str, period: int, color: str, on: bool = True) -> dict:
     return {"on": on, "kind": kind, "period": period, "color": color}
 
@@ -32,10 +40,11 @@ def _ma(kind: str, period: int, color: str, on: bool = True) -> dict:
 DEFAULTS: dict[str, dict] = {
     "D": {"type": "candles",
           "mas": [_ma("SMA", 50, MA_COLORS[0]), _ma("SMA", 150, MA_COLORS[1]), _ma("SMA", 200, MA_COLORS[2])],
-          "vol_ma": _ma("SMA", 50, MA_COLORS[0])},
+          "vol_ma": _ma("SMA", 50, MA_COLORS[0]), "rs": _rs(True)},
     "W": {"type": "candles", "mas": [_ma("SMA", 30, MA_COLORS[0])],
-          "vol_ma": _ma("SMA", 10, MA_COLORS[0], on=False)},
-    "M": {"type": "candles", "mas": [], "vol_ma": _ma("SMA", 6, MA_COLORS[0], on=False)},
+          "vol_ma": _ma("SMA", 10, MA_COLORS[0], on=False), "rs": _rs(False)},
+    "M": {"type": "candles", "mas": [], "vol_ma": _ma("SMA", 6, MA_COLORS[0], on=False),
+          "rs": _rs(False)},
 }
 
 

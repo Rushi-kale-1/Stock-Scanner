@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from config import user_prefs
 from ui import services
+from ui.widgets import date_edit
 from ui.workers import run_task
 
 METRICS = [("Lowest Low", "lowest_low"), ("Highest High", "highest_high"),
@@ -27,10 +28,7 @@ def _qdate(s: str) -> QDate:
 
 
 def _date_edit(s: str) -> QDateEdit:
-    d = QDateEdit(_qdate(s))
-    d.setCalendarPopup(True)
-    d.setDisplayFormat("dd MMM yyyy")
-    return d
+    return date_edit(_qdate(s))
 
 
 class DateRangeForm(QWidget):
@@ -138,9 +136,11 @@ class ScanScreen(QWidget):
     finished = Signal(dict)        # one run -> Results
     finished_many = Signal(list)   # run-all -> History
 
-    def __init__(self, on_status):
+    def __init__(self, on_status, ensure_fresh=None):
         super().__init__()
         self._status = on_status
+        # ensure_fresh(symbols, label, then): sync stale prices of the universe first, then run
+        self._ensure_fresh = ensure_fresh or (lambda _syms, _label, then: then())
         self._infos: list[dict] = []
         self._forms: dict[str, QWidget] = {}
         self._form_sig: list = []
@@ -259,16 +259,33 @@ class ScanScreen(QWidget):
             return
         if not uni.startswith("file:"):
             user_prefs.set("last_universe", uni)
-        self._busy(True, f"Running {self.scanner.currentText()} on {self.universe.currentText()}…")
-        run_task(lambda p: services.run_scanner(sid, uni, cfg, p),
-                 on_done=self._done, on_error=self._fail)
+        label = f"Running {self.scanner.currentText()} on {self.universe.currentText()}…"
+
+        def go():
+            self._busy(True, label)
+            run_task(lambda p: services.run_scanner(sid, uni, cfg, p), on_done=self._done, on_error=self._fail)
+        self._fresh_then(uni, go)
+
+    def _fresh_then(self, uni: str, go) -> None:
+        """Bring the universe's prices up to date (stale symbols only), then start the scan."""
+        self._busy(True, "Checking prices are up to date…")
+        try:
+            symbols = services.resolve_symbols(uni)
+        except Exception:
+            symbols = []
+        self._ensure_fresh(symbols, "Updating prices before scan", go)
 
     def _run_all(self) -> None:
+        if not self.all_btn.isEnabled():
+            return
         uni = self.universe.currentData()
-        self._busy(True, "Running all scanners…")
-        run_task(lambda p: services.run_all_scanners(uni, p), on_done=self._done_many,
-                 on_error=self._fail,
-                 on_progress=lambda c, t, n: self.msg.setText(f"Running {n}… ({c}/{t})"))
+
+        def go():
+            self._busy(True, "Running all scanners…")
+            run_task(lambda p: services.run_all_scanners(uni, p), on_done=self._done_many,
+                     on_error=self._fail,
+                     on_progress=lambda c, t, n: self.msg.setText(f"Running {n}… ({c}/{t})"))
+        self._fresh_then(uni, go)
 
     def _done(self, run: dict) -> None:
         if run["status"] in ("failed", "skipped") or run["errors"]:

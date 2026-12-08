@@ -32,13 +32,13 @@ class SettingsScreen(QWidget):
                 self.lookback.addItem(label, key)
         form.addRow("Default universe", self.universe)
         form.addRow("Default lookback", self.lookback)
-        self.auto_sync = QCheckBox("Sync prices for all universes and watchlists when the app starts")
+        self.auto_sync = QCheckBox("Sync stale prices before running a scan and when a chart is opened")
         self.sync_lb = QComboBox()
         for key, label in LOOKBACK_OPTIONS:
             if key != "custom":
                 self.sync_lb.addItem(label, key)
-        form.addRow("Startup sync", self.auto_sync)
-        form.addRow("Startup sync period", self.sync_lb)
+        form.addRow("Auto sync", self.auto_sync)
+        form.addRow("Sync period", self.sync_lb)
         root.addLayout(form)
 
         row = QHBoxLayout()

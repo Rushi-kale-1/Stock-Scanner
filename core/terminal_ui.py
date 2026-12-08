@@ -80,6 +80,7 @@ LOOKBACK_OPTIONS: list[tuple[str, str]] = [
     ("3m",     "Last 3 months"),
     ("30d",    "Last 30 days"),
     ("15d",    "Last 15 days"),
+    ("max",    "All available history"),
     ("custom", "Custom date range"),
 ]
 

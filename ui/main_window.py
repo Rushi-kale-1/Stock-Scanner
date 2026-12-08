@@ -59,7 +59,7 @@ class MainWindow(QMainWindow):
         self.database = DatabaseScreen()
         self.settings = SettingsScreen(self.flash)
         self.logs = LogsScreen()
-        self.scan = ScanScreen(self.flash)
+        self.scan = ScanScreen(self.flash, self.ensure_fresh)
         self.watch = WatchlistScreen(self.flash)
         self.results = ResultsScreen(self.flash)
         self.history = HistoryScreen(self.flash)
@@ -107,8 +107,12 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.sync_label)
         sb.addWidget(self.sync_bar)
         self._syncing = False
-        self._sync_started = False
+        self._session_synced = False          # first chart opened this session syncs every stale symbol
+        self._waiters: list = []              # callbacks waiting for the running sync to end
         watchlist.store.added.connect(self._watch_added)
+        from ui.chart import bus as chart_bus
+        self._chart_bus = chart_bus
+        chart_bus.opened.connect(self._chart_opened)
         sb.addPermanentWidget(self.status_msg)
 
         # Cmd+1..8 jump between screens; Cmd+Shift+R refreshes
@@ -246,29 +250,48 @@ class MainWindow(QMainWindow):
         self.status_data.setText(text)
         self.flash("Ready")
         self.watch.reload()
-        if not self._sync_started:
-            self._sync_started = True
-            self._maybe_autosync()
 
-    # ---- startup sync --------------------------------------------------------------
-    def _maybe_autosync(self) -> None:
-        if os.environ.get("STOCK_SCREENER_NO_SYNC") or not user_prefs.get("auto_sync"):
-            return
-        run_task(lambda _p: services.startup_state(), on_done=self._autosync_decide)
+    # ---- on-demand sync: before scans and when a chart opens (never at launch) -------
+    @staticmethod
+    def _sync_enabled() -> bool:
+        return not os.environ.get("STOCK_SCREENER_NO_SYNC") and bool(user_prefs.get("auto_sync"))
 
-    def _autosync_decide(self, state: dict) -> None:
-        age, missing = state["age"], state["missing_indices"]
-        stale = age is None or age >= 4
-        if missing:        # first run with indices: fetch their history now, even if stocks are fresh
-            self._start_sync("Fetching Nifty indices",
-                             lambda p: services.sync_symbols(missing, "5y", p),
-                             then=(lambda: self._autosync_decide({"age": age, "missing_indices": []})) if stale else None)
+    def _lookback(self) -> str:
+        return user_prefs.get("sync_lookback") or "1y"
+
+    def ensure_fresh(self, symbols: list[str], label: str, then) -> None:
+        """Sync any stale symbols among `symbols`, then call `then()` (also if the sync fails)."""
+        if not self._sync_enabled():
+            then()
             return
-        if not stale:
-            self.flash(f"Prices synced {age:.1f} h ago")
+        if self._syncing:                     # wait for the running sync, then re-check
+            self._waiters.append(lambda: self.ensure_fresh(symbols, label, then))
             return
-        self._start_sync("Syncing all universes",
-                         lambda p: services.sync_all(user_prefs.get("sync_lookback") or "1y", p))
+
+        def decide(stale: list[str]) -> None:
+            if not stale:
+                then()
+                return
+            lb = self._lookback()
+            self._start_sync(f"{label} ({len(stale)} stale)", lambda p: services.sync_symbols(stale, lb, p),
+                             then=then, then_on_fail=True)
+        run_task(lambda _p: services.stale_symbols(symbols), on_done=decide,
+                 on_error=lambda _e: then())
+
+    def _chart_opened(self, symbol: str) -> None:
+        if not self._sync_enabled() or self._syncing:
+            return
+        if not self._session_synced:          # first chart of the session: the universe sync
+            self._session_synced = True
+            run_task(lambda _p: services.stale_symbols(services.all_sync_symbols()),
+                     on_done=lambda st: st and self._start_sync(
+                         f"Syncing universes ({len(st)} stale)",
+                         lambda p, lb=self._lookback(): services.sync_symbols(st, lb, p)))
+            return
+        run_task(lambda _p: services.stale_symbols([symbol]),
+                 on_done=lambda st: st and not self._syncing and self._start_sync(
+                     f"Updating {theme.clean_symbol(symbol)}",
+                     lambda p, lb=self._lookback(): services.sync_symbols(st, lb, p)))
 
     def _watch_added(self, symbol: str) -> None:
         """A stock was added to a watchlist: make sure it has prices."""
@@ -277,10 +300,13 @@ class MainWindow(QMainWindow):
         run_task(check, on_done=lambda s: s and not self._syncing and self._start_sync(
             f"Fetching {theme.clean_symbol(s)}", lambda p: services.sync_symbols([s], "2y", p)))
 
-    def _start_sync(self, label: str, fn, then=None) -> None:
+    def _start_sync(self, label: str, fn, then=None, then_on_fail: bool = False) -> None:
         if self._syncing:
+            if then:
+                self._waiters.append(then)
             return
         self._then = then
+        self._then_on_fail = then_on_fail
         self._syncing = True
         self.data.set_external_busy(True)
         self.sync_label.setText(label + "…")
@@ -297,13 +323,24 @@ class MainWindow(QMainWindow):
         self._end_sync()
         self.flash(f"Sync done: {r['successful']} ok, {r['failed']} failed, {r['inserted']:,} new rows")
         self.refresh()
+        self._chart_bus.data_changed.emit()
         then, self._then = getattr(self, "_then", None), None
         if then:
             then()
+        self._run_waiters()
 
     def _sync_failed(self, err: str) -> None:
         self._end_sync()
         self.flash("Sync failed: " + err.splitlines()[0])
+        then, self._then = getattr(self, "_then", None), None
+        if then and getattr(self, "_then_on_fail", False):
+            then()
+        self._run_waiters()
+
+    def _run_waiters(self) -> None:
+        waiters, self._waiters = self._waiters, []
+        for w in waiters:
+            w()
 
     def _end_sync(self) -> None:
         self._syncing = False

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
@@ -11,6 +13,16 @@ from ui import services, theme
 from ui.chart import ChartHost
 from ui.widgets import fill_table, make_table
 from ui.workers import run_task
+
+
+def scan_cutoff(run: dict) -> str | None:
+    """Last day of price data the run could see: its newest signal date, else the day it ran."""
+    dates = [str(r.get("signal_date", ""))[:10] for r in run.get("rows", [])]
+    dates = [d for d in dates if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)]
+    if dates:
+        return max(dates)
+    ts = str(run.get("timestamp", ""))[:10]
+    return ts if re.fullmatch(r"\d{4}-\d{2}-\d{2}", ts) else None
 
 
 def _fmt_metric(v):
@@ -80,6 +92,7 @@ class ResultsScreen(QWidget):
         for b in self.btns:
             b.setEnabled(bool(self._rows))
         self.del_btn.setEnabled(bool(run.get("execution_id")))
+        self.chart.set_scan_marker(scan_cutoff(run), "scan data up to")
 
         metric_keys: list[str] = []
         for r in self._rows:
@@ -87,13 +100,13 @@ class ResultsScreen(QWidget):
                 if k not in metric_keys:
                     metric_keys.append(k)
         metric_keys = metric_keys[:8]
-        headers = ["Symbol", "Company", "Sector", "Price", "Change", "Signal date"] + \
+        headers = ["Symbol", "Company", "Sector", "Price", "Change", "RS", "Signal date"] + \
                   [k.replace("_", " ").capitalize() for k in metric_keys]
         t = self.table
         t.clear()
         t.setColumnCount(len(headers))
         t.setHorizontalHeaderLabels(headers)
-        t._right_cols = (3, 4) + tuple(range(6, len(headers)))
+        t._right_cols = (3, 4, 5) + tuple(range(7, len(headers)))
         rows, colors = [], {}
         for i, r in enumerate(self._rows):
             close, chg = r.get("close"), r.get("change_pct")
@@ -101,11 +114,14 @@ class ResultsScreen(QWidget):
                 theme.clean_symbol(r["symbol"]), r.get("company", ""), r.get("sector", ""),
                 (close, theme.fmt_price(close)) if close is not None else "",
                 (chg, theme.fmt_pct(chg)) if chg is not None else "",
+                (r["rs"], f"{r['rs']:.0f}") if r.get("rs") is not None else "",
                 r.get("signal_date", ""),
                 *[_fmt_metric(r["metrics"].get(k, "")) for k in metric_keys],
             ])
             if chg is not None:
                 colors[(i, 4)] = theme.UP if chg > 0 else theme.DOWN if chg < 0 else theme.TEXT_DIM
+            if r.get("rs") is not None:
+                colors[(i, 5)] = theme.UP if r["rs"] >= 70 else theme.TEXT_DIM
         fill_table(t, rows, colors)
         for i in range(t.rowCount()):
             t.item(i, 0).setFont(theme.mono_font(12))
@@ -175,5 +191,6 @@ class ResultsScreen(QWidget):
         for b in (*self.btns, self.del_btn):
             b.setEnabled(False)
         self.chart.clear("")
+        self.chart.set_scan_marker(None)
         self._status("Run deleted")
         self.deleted.emit()

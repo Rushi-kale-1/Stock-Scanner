@@ -56,7 +56,8 @@ def test_lookback_options():
     assert "1y" in keys
     assert "30d" in keys
     assert "custom" in keys
-    assert len(terminal_ui.LOOKBACK_OPTIONS) == 9
+    assert "max" in keys
+    assert len(terminal_ui.LOOKBACK_OPTIONS) == 10
 
 
 def test_print_banner():
@@ -250,8 +251,8 @@ def test_lookback_menu_standard_and_cancel():
 
 
 def test_lookback_menu_custom():
-    # Choice 9 is custom
-    with patch("core.terminal_ui._prompt_choice", return_value=9):
+    # Choice 10 is custom
+    with patch("core.terminal_ui._prompt_choice", return_value=10):
         # 1. Invalid date format
         # 2. End date < Start date
         # 3. Valid dates

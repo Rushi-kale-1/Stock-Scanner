@@ -211,7 +211,8 @@ def update_symbol(
         # ------------------------------------------------------------------ #
         if missing_sessions:
             status = "missing_sessions"
-        elif final_earliest and _parse_date(final_earliest) > requested_start:
+        elif final_earliest and _parse_date(final_earliest) > requested_start \
+                and requested_start != FULL_HISTORY_START:
             status = "incomplete_coverage"
         elif not final_earliest:
             status = "incomplete_coverage"
@@ -323,13 +324,18 @@ def update_universe(
     return summary
 
 
+# "max" lookback: ask Yahoo for everything since this date (earlier than any NSE listing it carries).
+FULL_HISTORY_START = date(1990, 1, 1)
+
+
 def calculate_requested_start(lookback_key: str, reference: date | None = None) -> date:
     """
     Convert a lookback key to a start date using calendar-aware arithmetic.
 
     Parameters
     ----------
-    lookback_key : one of "5y", "3y", "2y", "1y", "6m", "3m", "30d", "15d"
+    lookback_key : one of "max", "5y", "3y", "2y", "1y", "6m", "3m", "30d", "15d"
+                   ("max" = from the start of the available history)
     reference    : end date (defaults to today)
 
     Returns
@@ -338,6 +344,8 @@ def calculate_requested_start(lookback_key: str, reference: date | None = None) 
     """
     from dateutil.relativedelta import relativedelta
     ref = reference or date.today()
+    if lookback_key == "max":
+        return FULL_HISTORY_START
 
     mapping: dict[str, Any] = {
         "5y":  relativedelta(years=5),
@@ -353,7 +361,7 @@ def calculate_requested_start(lookback_key: str, reference: date | None = None) 
     if lookback_key not in mapping:
         raise ValueError(
             f"Unknown lookback key: {lookback_key!r}. "
-            f"Valid: {list(mapping.keys())}"
+            f"Valid: {['max', *mapping.keys()]}"
         )
 
     return ref - mapping[lookback_key]

@@ -394,3 +394,9 @@ def test_n_trading_sessions_before():
 def test_n_trading_sessions_before_zero_or_negative():
     assert n_trading_sessions_before(date(2024, 1, 5), 0) == date(2024, 1, 5)
     assert n_trading_sessions_before(date(2024, 1, 5), -1) == date(2024, 1, 5)
+
+
+def test_max_lookback_starts_at_full_history():
+    from datetime import date
+    from data.updater import FULL_HISTORY_START, calculate_requested_start
+    assert calculate_requested_start("max", reference=date(2026, 1, 1)) == FULL_HISTORY_START

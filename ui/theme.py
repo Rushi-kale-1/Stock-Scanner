@@ -128,6 +128,33 @@ QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 10px; }}
 QScrollBar::handle:horizontal {{ background: {BORDER}; border-radius: 5px; min-width: 30px; }}
 
+/* Calendar popup (QDateEdit). Its grid is a QTableView, so undo the table padding above. */
+QCalendarWidget {{ background: {BG_PANEL}; }}
+QCalendarWidget QWidget#qt_calendar_navigationbar {{
+    background: {BG_RAISED}; border-bottom: 1px solid {BORDER}; min-height: 34px;
+}}
+QCalendarWidget QToolButton {{
+    color: {TEXT}; background: transparent; border: none; border-radius: 4px;
+    padding: 4px 8px; font-weight: 600; font-size: 13px;
+}}
+QCalendarWidget QToolButton:hover {{ background: {BG_HOVER}; }}
+QCalendarWidget QToolButton::menu-indicator {{ image: none; width: 0; }}
+QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {{
+    min-width: 24px; font-size: 15px;
+}}
+QCalendarWidget QSpinBox {{
+    background: {BG_PANEL}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 4px;
+    padding: 2px 4px; selection-background-color: {ACCENT}; min-width: 60px;
+}}
+QCalendarWidget QMenu {{ background: {BG_RAISED}; color: {TEXT}; border: 1px solid {BORDER}; }}
+QCalendarWidget QMenu::item:selected {{ background: {ACCENT}; }}
+QCalendarWidget QTableView {{
+    background: {BG_PANEL}; border: none; border-radius: 0; outline: 0;
+    selection-background-color: {ACCENT}; selection-color: #FFFFFF; alternate-background-color: {BG_PANEL};
+}}
+QCalendarWidget QTableView::item {{ padding: 0px; }}
+QCalendarWidget QAbstractItemView:disabled {{ color: #4A5160; }}
+
 QStatusBar {{ background: {BG_PANEL}; border-top: 1px solid {BORDER}; color: {TEXT_DIM}; }}
 QToolTip {{ background: {BG_RAISED}; color: {TEXT}; border: 1px solid {BORDER}; }}
 """

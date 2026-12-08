@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QColor, QTextCharFormat
 from PySide6.QtWidgets import (
-    QFrame, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QCalendarWidget, QDateEdit, QFrame, QHeaderView, QLabel, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from ui import theme
@@ -23,6 +23,40 @@ class _SortItem(QTableWidgetItem):
         if isinstance(b, (int, float)):
             return True
         return super().__lt__(other)
+
+
+def date_edit(value: QDate | None = None) -> QDateEdit:
+    """Date field with a readable dark calendar popup (Mon-first, weekends dimmed, today highlighted)."""
+    d = QDateEdit(value or QDate.currentDate())
+    d.setCalendarPopup(True)
+    d.setDisplayFormat("dd MMM yyyy")
+    d.setMinimumDate(QDate(1990, 1, 1))
+    d.setMaximumDate(QDate.currentDate().addYears(1))
+    d.setMinimumWidth(130)
+    cal = QCalendarWidget()
+    cal.setGridVisible(False)
+    cal.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+    cal.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+    cal.setHorizontalHeaderFormat(QCalendarWidget.HorizontalHeaderFormat.ShortDayNames)
+    cal.setMinimumSize(300, 250)
+    hdr = QTextCharFormat()
+    hdr.setForeground(QColor(theme.TEXT_DIM))
+    cal.setHeaderTextFormat(hdr)
+    weekend = QTextCharFormat()
+    weekend.setForeground(QColor(theme.TEXT_DIM))
+    for day in (Qt.DayOfWeek.Saturday, Qt.DayOfWeek.Sunday):
+        cal.setWeekdayTextFormat(day, weekend)
+    workday = QTextCharFormat()
+    workday.setForeground(QColor(theme.TEXT))
+    for day in (Qt.DayOfWeek.Monday, Qt.DayOfWeek.Tuesday, Qt.DayOfWeek.Wednesday,
+                Qt.DayOfWeek.Thursday, Qt.DayOfWeek.Friday):
+        cal.setWeekdayTextFormat(day, workday)
+    today = QTextCharFormat()
+    today.setForeground(QColor(theme.WARN))
+    today.setFontWeight(700)
+    cal.setDateTextFormat(QDate.currentDate(), today)
+    d.setCalendarWidget(cal)
+    return d
 
 
 class StatCard(QFrame):

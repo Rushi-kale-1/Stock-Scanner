@@ -207,11 +207,16 @@ def _enrich(rows: list[dict]) -> list[dict]:
         prices = _latest_prices(conn, [r["symbol"] for r in rows])
     finally:
         conn.close()
+    try:
+        rs = latest_rs([r["symbol"] for r in rows])
+    except Exception:
+        rs = {}
     for r in rows:
         info = lookup.get(r["symbol"], {})
         r["company"] = info.get("company_name", "")
         r["sector"] = info.get("sector", "")
         r["close"], r["change_pct"] = prices.get(r["symbol"], (None, None))
+        r["rs"] = rs.get(r["symbol"])
     return rows
 
 
@@ -313,8 +318,8 @@ def export_run(run: dict, kind: str) -> str | None:
     return str(path) if path else None
 
 
-def load_chart(symbol: str, sessions: int = 2500) -> dict:
-    """OHLCV arrays (oldest first) for the candlestick chart."""
+def load_chart(symbol: str, sessions: int = 12000, with_rs: bool = True) -> dict:
+    """OHLCV arrays (oldest first) for the candlestick chart, plus the RS rating line."""
     conn = storage.get_connection(DATABASE_PATH)
     try:
         rows = conn.execute(
@@ -323,13 +328,158 @@ def load_chart(symbol: str, sessions: int = 2500) -> dict:
     finally:
         conn.close()
     rows = rows[::-1]
-    return {
+    out = {
         "symbol": symbol,
         "dates": [str(r[0])[:10] for r in rows],
         "open": [r[1] for r in rows], "high": [r[2] for r in rows],
         "low": [r[3] for r in rows], "close": [r[4] for r in rows],
         "volume": [r[5] or 0 for r in rows],
+        "rs": None,
     }
+    if with_rs and rows:
+        try:
+            out["rs"] = rs_series(symbol)
+        except Exception:                      # the chart must never fail because of the RS line
+            import logging
+            logging.getLogger(__name__).warning("RS rating failed for %s", symbol, exc_info=True)
+    return out
+
+
+# ===========================================================================
+# Relative Strength (Minervini) — ranked against the Nifty Total Market (750) universe
+# ===========================================================================
+import threading
+
+RS_UNIVERSE = "niftytotal"
+RS_MIN_STOCKS = 50          # fewer ranked stocks than this on a day -> ratings are not computed
+_rs_lock = threading.Lock()
+_rs: dict[str, Any] = {"key": None}      # replaced wholesale (never mutated) so readers see a consistent state
+
+
+def _rs_db_key() -> tuple:
+    """Cheap fingerprint of the price data (index lookups only, read-only, no table scan)."""
+    import sqlite3
+    try:
+        conn = sqlite3.connect(f"file:{DATABASE_PATH}?mode=ro", uri=True, timeout=10)
+    except sqlite3.Error:
+        return (None,)
+    try:
+        # one MAX() per statement: SQLite only uses its instant min/max index lookup that way
+        return tuple(conn.execute(q).fetchone()[0] for q in (
+            "SELECT MAX(rowid) FROM daily_prices", "SELECT MAX(trading_date) FROM daily_prices",
+            "SELECT MAX(last_sync_timestamp) FROM sync_status"))
+    finally:
+        conn.close()
+
+
+def _load_close_matrix() -> tuple[list[str], list[str], "Any"]:
+    """(dates, symbols, closes[T x N] float32), streamed from SQLite in chunks so no
+    per-row Python objects pile up (the old pandas route peaked at ~750 MB)."""
+    import numpy as np
+    conn = storage.get_connection(DATABASE_PATH)
+    try:
+        cur = conn.execute(
+            "SELECT symbol, CAST(julianday(trading_date) - 2440587.5 AS INTEGER), close "
+            "FROM daily_prices WHERE close IS NOT NULL")
+        sym_ids: dict[str, int] = {}
+        codes, days, vals = [], [], []
+        while True:
+            rows = cur.fetchmany(100_000)
+            if not rows:
+                break
+            syms, d, c = zip(*rows)
+            codes.append(np.fromiter((sym_ids.setdefault(x, len(sym_ids)) for x in syms), np.int32, len(syms)))
+            days.append(np.asarray(d, dtype=np.int32))
+            vals.append(np.asarray(c, dtype=np.float32))
+            del rows, syms, d, c
+    finally:
+        conn.close()
+    if not codes:
+        return [], [], None
+    code, day, val = np.concatenate(codes), np.concatenate(days), np.concatenate(vals)
+    uniq, row = np.unique(day, return_inverse=True)
+    mat = np.full((len(uniq), len(sym_ids)), np.nan, dtype=np.float32)
+    mat[row, code] = val
+    dates = [str(x) for x in uniq.astype("datetime64[D]")]
+    return dates, list(sym_ids), mat
+
+
+def _rs_state() -> dict[str, Any]:
+    """Close matrix + universe ratings, built once per database state and then reused."""
+    global _rs
+    import numpy as np
+    import pandas as pd
+    from shared.indicators.relative_strength import rs_rating, rs_score, sorted_scores
+
+    if _rs["key"] == _rs_db_key():
+        return _rs
+    with _rs_lock:
+        key = _rs_db_key()
+        if _rs["key"] == key:
+            return _rs
+        dates, symbols, mat = _load_close_matrix()
+        if mat is None:
+            _rs = {"key": key, "close": None}
+            return _rs
+        uni_set = set(load_symbols(RS_UNIVERSE))
+        cols = np.array([s in uni_set for s in symbols])
+        # Ratings are only meaningful once enough universe stocks trade; start a year before that
+        # (the 252-session look-back). Skips decades of near-empty rows when a few symbols go back to 1990.
+        if cols.any():
+            enough = np.flatnonzero(np.isfinite(mat[:, cols]).sum(axis=1) >= RS_MIN_STOCKS)
+            if len(enough):
+                start = max(int(enough[0]) - 260, 0)
+                mat, dates = mat[start:], dates[start:]
+        close = pd.DataFrame(mat, index=pd.Index(dates), columns=symbols).ffill(limit=10)
+        del mat
+        uni = [s for s in symbols if s in uni_set]
+        scores = rs_score(close[uni].to_numpy(np.float64))
+        s_sorted, s_n = sorted_scores(scores)
+        rating = rs_rating(pd.DataFrame(scores, index=close.index, columns=uni)).astype(np.float32)
+        _rs = {"key": key, "dates": dates, "close": close, "universe": set(uni),
+               "rating": rating, "sorted": s_sorted.astype(np.float32), "n": s_n}
+        return _rs
+
+
+def rs_series(symbol: str) -> dict | None:
+    """{'dates': [...], 'rating': [...]} (1-99, None where unrated) for one symbol, or None."""
+    import numpy as np
+    from shared.indicators.relative_strength import rate_against, rs_score
+
+    st = _rs_state()
+    if st.get("close") is None or symbol not in st["close"].columns:
+        return None
+    if symbol in st["universe"]:
+        r = st["rating"][symbol].to_numpy()
+    else:                                        # outside the universe: rate against it, don't re-rank it
+        r = rate_against(rs_score(st["close"][symbol].to_numpy(float)), st["sorted"], st["n"])
+    ok = np.isfinite(r)
+    if not ok.any():
+        return None
+    first = int(np.argmax(ok))
+    return {"dates": st["dates"][first:], "rating": [None if not np.isfinite(v) else float(v) for v in r[first:]]}
+
+
+def latest_rs(symbols: list[str]) -> dict[str, float]:
+    """symbol -> newest RS rating for each symbol that has one."""
+    import numpy as np
+    from shared.indicators.relative_strength import rate_against, rs_score
+
+    st = _rs_state()
+    out: dict[str, float] = {}
+    if st.get("close") is None:
+        return out
+    for s in symbols:
+        if s not in st["close"].columns:
+            continue
+        if s in st["universe"]:
+            v = st["rating"][s].iloc[-1]
+        else:
+            sc = rs_score(st["close"][s].to_numpy(float))
+            v = rate_against(sc[-1:], st["sorted"][-1:], st["n"][-1:])[0]
+        if np.isfinite(v):
+            out[s] = float(v)
+    return out
 
 
 def delete_runs(execution_ids: list[str] | None = None) -> int:
@@ -436,8 +586,24 @@ def has_prices(symbol: str) -> bool:
         conn.close()
 
 
-def startup_state() -> dict:
-    """What the startup sync needs to know: hours since last sync, and indices with no prices yet."""
-    from config.indices import INDICES
-    missing = [sym for sym, _ in INDICES if not has_prices(sym)]
-    return {"age": last_sync_age_hours(), "missing_indices": missing}
+def stale_symbols(symbols: list[str], max_age_hours: float = 4.0) -> list[str]:
+    """Symbols never synced, or not synced in the last `max_age_hours` (failed attempts count as synced)."""
+    from datetime import timezone
+    now = datetime.now(timezone.utc)
+    conn = storage.get_connection(DATABASE_PATH)
+    try:
+        last = dict(conn.execute("SELECT symbol, last_sync_timestamp FROM sync_status").fetchall())
+    finally:
+        conn.close()
+    out = []
+    for s in dict.fromkeys(symbols):
+        ts = last.get(s)
+        try:
+            t = datetime.fromisoformat(str(ts)) if ts else None
+        except ValueError:
+            t = None
+        if t is not None and t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        if t is None or (now - t).total_seconds() > max_age_hours * 3600:
+            out.append(s)
+    return out

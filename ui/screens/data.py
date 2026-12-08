@@ -10,11 +10,12 @@ from PySide6.QtWidgets import (
 
 from config import user_prefs
 from ui import services
+from ui.widgets import date_edit
 from ui.workers import run_task
 
 LOOKBACKS = [("Last 5 years", "5y"), ("Last 3 years", "3y"), ("Last 2 years", "2y"),
              ("Last 1 year", "1y"), ("Last 6 months", "6m"), ("Last 3 months", "3m"),
-             ("Last 30 days", "30d"), ("Last 15 days", "15d"), ("Custom range", "custom")]
+             ("Last 30 days", "30d"), ("Last 15 days", "15d"), ("All available history", "max"), ("Custom range", "custom")]
 
 
 class DataScreen(QWidget):
@@ -37,11 +38,8 @@ class DataScreen(QWidget):
         self.lookback = QComboBox()
         for label, key in LOOKBACKS:
             self.lookback.addItem(label, key)
-        self.start = QDateEdit(QDate.currentDate().addYears(-1))
-        self.end = QDateEdit(QDate.currentDate())
-        for d in (self.start, self.end):
-            d.setCalendarPopup(True)
-            d.setDisplayFormat("dd MMM yyyy")
+        self.start = date_edit(QDate.currentDate().addYears(-1))
+        self.end = date_edit(QDate.currentDate())
         self.range_row = QWidget()
         rl = QHBoxLayout(self.range_row)
         rl.setContentsMargins(0, 0, 0, 0)
@@ -74,6 +72,10 @@ class DataScreen(QWidget):
         root.addWidget(self.log, 1)
         self.reload()
 
+    def _hint_max(self) -> None:
+        if self.lookback.currentData() == "max":
+            self.label.setText("Fetches each stock from its first listed day. The first run takes a while.")
+
     def reload(self) -> None:
         cur = self.universe.currentData()
         self.universe.clear()
@@ -95,6 +97,7 @@ class DataScreen(QWidget):
 
     def _toggle_range(self) -> None:
         self.form.setRowVisible(self.range_row, self.lookback.currentData() == "custom")
+        self._hint_max()
 
     def _start(self) -> None:
         key, lb = self.universe.currentData(), self.lookback.currentData()
