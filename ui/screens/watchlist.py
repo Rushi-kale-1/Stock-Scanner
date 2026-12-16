@@ -248,8 +248,6 @@ class WatchlistScreen(QWidget):
             table.blockSignals(False)
         elif table is self.table and syms and self._active is self.table and not self.chart.panel._symbol:
             table.selectRow(0)
-        elif table is self.table and not syms and self._active is self.table:
-            self.chart.clear("")
 
     def _symbol_of(self, table: QTableWidget) -> str | None:
         r = table.currentRow()

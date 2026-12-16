@@ -2,30 +2,31 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, Qt
+import os
+from datetime import datetime
+from time import monotonic
+
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
-    QStackedWidget, QWidget,
+    QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+    QMenu, QProgressBar, QStackedWidget, QWidget,
 )
 
-from ui import theme
+from config import user_prefs
+from ui import services, theme
+from ui.chart import ChartPanel, bus as chart_bus
 from ui.popout import ScreenSlot, ScreenWindow
-from PySide6.QtWidgets import QApplication, QMenu
 from ui.screens.dashboard import DashboardScreen
-from ui.screens.database import DatabaseScreen
 from ui.screens.data import DataScreen
+from ui.screens.database import DatabaseScreen
 from ui.screens.history import HistoryScreen
+from ui.screens.logs import LogsScreen
 from ui.screens.results import ResultsScreen
 from ui.screens.scan import ScanScreen
+from ui.screens.settings import SettingsScreen
 from ui.screens.universes import UniversesScreen
 from ui.screens.watchlist import WatchlistScreen
-from ui import services, watchlist
-import os
-from config import user_prefs
-from PySide6.QtWidgets import QProgressBar
-from ui.screens.settings import SettingsScreen
-from ui.screens.logs import LogsScreen
 from ui.services import data_age_days, load_overview
 from ui.workers import run_task
 
@@ -63,7 +64,7 @@ class MainWindow(QMainWindow):
         self.watch = WatchlistScreen(self.flash)
         self.results = ResultsScreen(self.flash)
         self.history = HistoryScreen(self.flash)
-        self.data = DataScreen(self.flash, self.refresh)
+        self.data = DataScreen(self.flash, self._manual_update_done)
         self.universes = UniversesScreen(self.flash, self._universes_changed)
         screens = {
             "Dashboard": self.dashboard, "Watchlist": self.watch, "Scan": self.scan, "Results": self.results,
@@ -107,11 +108,14 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.sync_label)
         sb.addWidget(self.sync_bar)
         self._syncing = False
-        self._session_synced = False          # first chart opened this session syncs every stale symbol
-        self._waiters: list = []              # callbacks waiting for the running sync to end
-        watchlist.store.added.connect(self._watch_added)
-        from ui.chart import bus as chart_bus
-        self._chart_bus = chart_bus
+        self._waiters: list = []
+        self._live_busy = False
+        self._live_last: dict[str, float] = {}
+        self._live_session = services.market_history_end()
+        self._live_timer = QTimer(self)
+        self._live_timer.setInterval(5000)  # check visibility and due times without hitting Yahoo
+        self._live_timer.timeout.connect(self._poll_live)
+        self._live_timer.start()
         chart_bus.opened.connect(self._chart_opened)
         sb.addPermanentWidget(self.status_msg)
 
@@ -269,6 +273,9 @@ class MainWindow(QMainWindow):
             return
 
         def decide(stale: list[str]) -> None:
+            if self._syncing:
+                self._waiters.append(lambda: self.ensure_fresh(symbols, label, then))
+                return
             if not stale:
                 then()
                 return
@@ -279,26 +286,46 @@ class MainWindow(QMainWindow):
                  on_error=lambda _e: then())
 
     def _chart_opened(self, symbol: str) -> None:
-        if not self._sync_enabled() or self._syncing:
-            return
-        if not self._session_synced:          # first chart of the session: the universe sync
-            self._session_synced = True
-            run_task(lambda _p: services.stale_symbols(services.all_sync_symbols()),
-                     on_done=lambda st: st and self._start_sync(
-                         f"Syncing universes ({len(st)} stale)",
-                         lambda p, lb=self._lookback(): services.sync_symbols(st, lb, p)))
-            return
-        run_task(lambda _p: services.stale_symbols([symbol]),
-                 on_done=lambda st: st and not self._syncing and self._start_sync(
-                     f"Updating {theme.clean_symbol(symbol)}",
-                     lambda p, lb=self._lookback(): services.sync_symbols(st, lb, p)))
+        self.ensure_fresh([symbol], f"Updating {theme.display_symbol(symbol)}", lambda: None)
 
-    def _watch_added(self, symbol: str) -> None:
-        """A stock was added to a watchlist: make sure it has prices."""
-        def check(_p):
-            return None if services.has_prices(symbol) else symbol
-        run_task(check, on_done=lambda s: s and not self._syncing and self._start_sync(
-            f"Fetching {theme.clean_symbol(s)}", lambda p: services.sync_symbols([s], "2y", p)))
+    def _poll_live(self) -> None:
+        if (not self._sync_enabled() or self._live_busy or self._syncing
+                or QApplication.applicationState() != Qt.ApplicationState.ApplicationActive):
+            return
+        symbols = {symbol for panel in QApplication.allWidgets() if isinstance(panel, ChartPanel)
+                   for symbol in panel.visible_symbols()}
+        if not symbols:
+            return
+
+        now = datetime.now(services.INDIA_TZ)
+        completed = services.market_history_end(now)
+        if completed != self._live_session:
+            self._live_session = completed
+            self._live_last.clear()
+            self.ensure_fresh(sorted(symbols), "Updating completed session", lambda: None)
+            return
+
+        started = monotonic()
+        due = []
+        for symbol in sorted(symbols):
+            interval = services.live_poll_interval(symbol, now)
+            if interval is not None and started - self._live_last.get(symbol, -interval) >= interval:
+                due.append(symbol)
+        if not due:
+            return
+        self._live_last.update(dict.fromkeys(due, started))
+        self._live_busy = True
+        run_task(lambda _p: services.load_live_prices(due, now.date()),
+                 on_done=self._live_done, on_error=lambda _e: self._live_done({}))
+
+    def _live_done(self, prices: dict) -> None:
+        self._live_busy = False
+        if prices:
+            chart_bus.live_prices.emit(prices)
+
+    def _manual_update_done(self) -> None:
+        self.refresh()
+        chart_bus.data_changed.emit(None)
 
     def _start_sync(self, label: str, fn, then=None, then_on_fail: bool = False) -> None:
         if self._syncing:
@@ -323,7 +350,7 @@ class MainWindow(QMainWindow):
         self._end_sync()
         self.flash(f"Sync done: {r['successful']} ok, {r['failed']} failed, {r['inserted']:,} new rows")
         self.refresh()
-        self._chart_bus.data_changed.emit()
+        chart_bus.data_changed.emit(r["symbols"])
         then, self._then = getattr(self, "_then", None), None
         if then:
             then()

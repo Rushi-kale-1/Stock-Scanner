@@ -46,9 +46,10 @@ import pyqtgraph as pg
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPicture, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea,
-    QSizePolicy, QSplitter, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
 from config import user_prefs
 from ui import drawings, theme, watchlist
@@ -206,7 +207,8 @@ class _VolAxis(pg.AxisItem):
 class _ChartBus(QObject):
     """App-wide chart signals (so the main window can react without knowing every chart)."""
     opened = Signal(str)          # a chart was opened for this symbol
-    data_changed = Signal()       # prices were synced: reload what is on screen
+    data_changed = Signal(object) # set of symbols updated, or None for a manual database update
+    live_prices = Signal(object)  # validated provisional daily candles by ticker
 
 
 bus = _ChartBus()
@@ -227,6 +229,8 @@ class _PriceViewBox(pg.ViewBox):
         super().mouseDragEvent(ev, axis)
 
     def mouseClickEvent(self, ev):
+        if ev.button() == Qt.MouseButton.RightButton and self.owner.open_context_menu(ev):
+            return
         if ev.button() == Qt.MouseButton.LeftButton and self.owner.on_click(ev):
             ev.accept()
             return
@@ -245,6 +249,10 @@ class _FollowerViewBox(pg.ViewBox):
 
     def mouseDragEvent(self, ev, axis=None):
         ev.accept()                                   # swallow: dragging here does nothing
+
+    def mouseClickEvent(self, ev):
+        if ev.button() != Qt.MouseButton.RightButton or not self.owner.open_context_menu(ev):
+            super().mouseClickEvent(ev)
 
 
 class _MeasureBox(pg.GraphicsObject):
@@ -346,6 +354,7 @@ def _small_btn(text: str, width: int | None = None, tip: str = "") -> QPushButto
 # ---------------------------------------------------------------------------
 
 class ChartView(QWidget):
+    symbol_picked = Signal(str, str)
     tf_changed = Signal()            # the user changed this chart's timeframe
     drawn = Signal()                 # a drawing was completed
     activated = Signal()             # the user clicked into this chart
@@ -376,6 +385,8 @@ class ChartView(QWidget):
         self._cross_in = False
         self._inside = False                             # mouse is over this chart's plot area
         self._name = ""
+        self._bar_days = 1.0
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -661,15 +672,95 @@ class ChartView(QWidget):
             self._dialog = IndicatorsDialog(self)
         self._dialog.open_for(self.tf, TF_LABEL[self.tf])
 
+    def keyPressEvent(self, ev) -> None:
+        chars = ev.text()
+        command = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier | Qt.KeyboardModifier.AltModifier
+        if chars and (chars[0].isalnum() or chars[0] == "^") and not ev.modifiers() & command:
+            self._open_symbol_search(chars)
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def _open_symbol_search(self, text: str) -> None:
+        from ui import services
+
+        popup = QDialog(self, Qt.WindowType.Popup)
+        popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        lay = QVBoxLayout(popup)
+        search = QLineEdit()
+        search.setPlaceholderText("Search ticker or company")
+        results = QListWidget()
+        lay.addWidget(search)
+        lay.addWidget(results)
+        catalog = [(symbol, name, theme.clean_symbol(symbol)) for symbol, name in services.symbol_catalog()]
+
+        def suggest(query: str) -> None:
+            query = query.strip().upper()
+            results.clear()
+            matches = [(symbol, name, ticker) for symbol, name, ticker in catalog
+                       if query in symbol.upper() or query in ticker.upper() or query in name.upper()]
+            matches.sort(key=lambda entry: (query not in (entry[0].upper(), entry[2].upper()),
+                                            not entry[2].upper().startswith(query), entry[2]))
+            for symbol, name, ticker in matches[:12]:
+                item = QListWidgetItem(f"{ticker}  ·  {name}" if name else ticker)
+                item.setData(Qt.ItemDataRole.UserRole, (symbol, name))
+                results.addItem(item)
+            results.setCurrentRow(0)
+
+        def choose(item) -> None:
+            if item and popup.isVisible():
+                symbol, name = item.data(Qt.ItemDataRole.UserRole)
+                popup.close()
+                self.setFocus()
+                self.symbol_picked.emit(symbol, name)
+
+        search.textChanged.connect(suggest)
+        search.returnPressed.connect(lambda: choose(results.currentItem()))
+        results.itemClicked.connect(choose)
+        results.itemActivated.connect(choose)
+        for key, offset in (("Up", -1), ("Down", 1)):
+            QShortcut(QKeySequence(key), search, activated=lambda offset=offset: results.setCurrentRow(
+                min(max(0, results.currentRow() + offset), results.count() - 1)),
+                context=Qt.ShortcutContext.WidgetShortcut)
+        popup.resize(max(260, min(self.width(), 470)), 300)
+        popup.move(self.glw.mapToGlobal(self.glw.rect().topLeft()))
+        search.setText(text)
+        popup.show()
+        search.setFocus()
+
+    def open_context_menu(self, ev) -> bool:
+        symbol = self._symbol()
+        if not symbol:
+            return False
+        ev.accept()
+        self.setFocus()
+        self.activated.emit()
+        menu = QMenu(self)
+        add = menu.addMenu("Add to watchlist")
+        for name in watchlist.names():
+            action = add.addAction(name)
+            action.setEnabled(not watchlist.store.contains(symbol, name))
+            action.triggered.connect(lambda _=False, name=name: watchlist.store.add(symbol, name))
+        menu.exec(ev.screenPos().toPoint())
+        return True
+
     # -- data ---------------------------------------------------------------
     def set_data(self, daily: dict, name: str = "") -> None:
+        if daily == self._daily and name == self._name:
+            return
+        keep_view = self._symbol() == daily["symbol"] and self._df is not None
+        if not keep_view:
+            self.clear()
         self._daily, self._name = daily, name
         self.sym_label.setText(theme.display_symbol(daily["symbol"]))
-        self._load()
+        self._load(keep_view=keep_view)
 
     def clear(self) -> None:
         self._daily, self._df, self._rs_vals, self._t = None, None, None, None
         self.sym_label.setText("")
+        self.axis.dates = []
+        self._selected = None
+        self._cross_in = False
         self._clear_items()
         self._hide_cross()
         self._place_last_price()
@@ -686,21 +777,29 @@ class ChartView(QWidget):
                     p.removeItem(it)
         self._items = []
 
-    def _load(self) -> None:
-        """Resample to this chart's timeframe, then draw and frame it (never broadcast as a user pan)."""
+    def _load(self, keep_view: bool = False) -> None:
+        """Resample and draw without broadcasting a user pan."""
         self._quiet = True
         try:
-            self._load_inner()
+            self._load_inner(keep_view)
         finally:
             self._quiet = False
 
-    def _load_inner(self) -> None:
+    def _load_inner(self, keep_view: bool) -> None:
         self._clear_items()
         if not self._daily or not self._daily["dates"]:
-            self._df, self._rs_vals = None, None
+            self._df, self._rs_vals, self._t = None, None, None
+            self.axis.dates = []
+            self._hide_cross()
+            self._place_last_price()
+            self._render_drawings()
+            self._place_marker()
             self._apply_rs_visibility()
             self.legend.setText("No price data")
             return
+        previous_range = self.time_range() if keep_view else None
+        previous_start = self._df.index[0] if keep_view else None
+        previous_x = self.price.viewRange()[0] if keep_view else None
         df = self._df = resample(self._daily, self.tf)
         if df.empty:
             return
@@ -711,13 +810,20 @@ class ChartView(QWidget):
         self.axis.tf = self.tf
         self._rs_vals = self._rs_for(df.index)
         self._t = (df.index.values.astype("datetime64[D]").astype(np.int64)).astype(float)
-        self._cancel_gesture()
+        self._bar_days = float(np.median(np.diff(self._t))) if len(df) > 1 else {"D": 1, "W": 7, "M": 30}[self.tf]
+        if not keep_view:
+            self._cancel_gesture()
         n = len(df)
         pad = PAN_PAD_BARS[self.tf]            # same ~1 year of slack either side on every timeframe,
         self.price.vb.setLimits(xMin=-pad, xMax=n + pad, minXRange=8, maxXRange=n + 2 * pad)  # so linked
         self.vol.vb.setLimits(xMin=-pad, xMax=n + pad)                                       # charts never clamp
         self._render()
-        self.show_range(DEFAULT_RANGE_DAYS[self.tf])
+        if previous_range and previous_start == df.index[0]:
+            self.price.setXRange(*previous_x, padding=0)
+        elif previous_range:
+            self.apply_time_range(*previous_range)
+        else:
+            self.show_range(DEFAULT_RANGE_DAYS[self.tf])
         self._render_drawings()
         self._place_marker()
         self._legend_at(n - 1)
@@ -900,11 +1006,13 @@ class ChartView(QWidget):
         for t in (self._tag_price, self._tag_rs, self._tag_vol, self._tag_date):
             t.hide()
 
-    def _draw_cross(self, i: int, pane: str | None = None, y: float | None = None) -> None:
-        """Crosshair at bar i. `pane`/`y`: the pane under the mouse and the value there (None = from a
-        linked chart: vertical line + date only)."""
+    def _draw_cross(self, x: float, pane: str | None = None, y: float | None = None) -> None:
+        """Snap to an existing bar, or follow the cursor through empty plot space."""
+        i = round(x)
+        has_bar = self._df is not None and 0 <= i < len(self._df)
+        x = i if has_bar else x
         for ln in (self.vline, self.vline2, self.vline3):
-            ln.setPos(i)
+            ln.setPos(x)
         self.vline.show()
         self.vline2.show()
         self.vline3.setVisible(self.rs.isVisible())
@@ -920,10 +1028,12 @@ class ChartView(QWidget):
                 ln.hide()
                 tag.hide()
         fmt = "%b %Y" if self.tf == "M" else "%a %d %b '%y"
-        self._tag_date.setText(self._df.index[i].strftime(fmt))
-        self._tag_date.setPos(i, self.price.viewRange()[1][0])     # bottom edge of the price chart
-        self._tag_date.show()
-        rv = self._rs_vals[i] if self._rs_on() else np.nan
+        if self._t is not None:
+            cursor_date = _date(1970, 1, 1) + timedelta(days=round(self.x_to_t(x)))
+            self._tag_date.setText(cursor_date.strftime(fmt))
+            self._tag_date.setPos(x, self.price.viewRange()[1][0])
+            self._tag_date.show()
+        rv = self._rs_vals[i] if has_bar and self._rs_on() else np.nan
         if np.isfinite(rv):                              # RS value where the cursor line crosses it
             self._rs_cur_dot.setData([i], [rv])
             self._rs_cur_tag.setText(f"{rv:.0f}")
@@ -936,7 +1046,11 @@ class ChartView(QWidget):
         else:
             self._rs_cur_dot.hide()
             self._rs_cur_tag.hide()
-        self._legend_at(i)
+        if has_bar:
+            self._legend_at(i)
+        elif self._df is not None:
+            self.legend.clear()
+            self._refresh_chips()
 
     def eventFilter(self, obj, ev) -> bool:
         if obj is self.glw.viewport():
@@ -958,27 +1072,23 @@ class ChartView(QWidget):
             self.cross_moved.emit(None)
 
     def _mouse_moved(self, evt) -> None:
-        if self._df is None:
-            return
         if not self._inside:                                # stale, rate-limited move after leaving
             return
         pos = evt[0]
-        in_price = self.price.sceneBoundingRect().contains(pos)
-        in_rs = self.rs.isVisible() and self.rs.sceneBoundingRect().contains(pos)
-        in_vol = self.vol.sceneBoundingRect().contains(pos)
+        in_price = self.price.vb.sceneBoundingRect().contains(pos)
+        in_rs = self.rs.isVisible() and self.rs.vb.sceneBoundingRect().contains(pos)
+        in_vol = self.vol.vb.sceneBoundingRect().contains(pos)
         if not (in_price or in_vol or in_rs):
             self._mouse_left()                        # off the panes: back to the latest candle
             return
         pane = "price" if in_price else "rs" if in_rs else "vol"
         vb = {"price": self.price.vb, "rs": self.rs.vb, "vol": self.vol.vb}[pane]
         pt = vb.mapSceneToView(pos)
-        i = int(round(pt.x()))
-        if not 0 <= i < len(self._df):
-            return
-        self._draw_cross(i, pane, pt.y())
-        self._cross_in = True
-        self.cross_moved.emit(float(self._t[i]))
-        if in_price:
+        self._draw_cross(pt.x(), pane, pt.y())
+        if self._t is not None:
+            self._cross_in = True
+            self.cross_moved.emit(self.x_to_t(self.vline.value()))
+        if in_price and self._df is not None:
             self._gesture_hover(pos)
         else:
             self._snap_dot.hide()
@@ -1006,13 +1116,13 @@ class ChartView(QWidget):
     def _clicked(self, ev) -> None:
         self.setFocus()
         self.activated.emit()
-        if ev.double() and self._tool is None and self.price.sceneBoundingRect().united(self.vol.sceneBoundingRect()).contains(ev.scenePos()):
+        if ev.button() == Qt.MouseButton.LeftButton and ev.double() and self._tool is None and self.price.sceneBoundingRect().united(self.vol.sceneBoundingRect()).contains(ev.scenePos()):
             self.reset_view()
 
 
     # -- sync helpers (time <-> bar position) ------------------------------------------
     def _step(self) -> float:
-        return float(np.median(np.diff(self._t))) if len(self._t) > 1 else 1.0
+        return self._bar_days
 
     def x_to_t(self, x: float) -> float:
         t, n = self._t, len(self._t)
@@ -1064,11 +1174,12 @@ class ChartView(QWidget):
         """Crosshair driven by a linked chart: vertical line at the bar holding that date."""
         if self._df is None or self._t is None or self._cross_in:
             return
-        if tv is None or tv < self._t[0] - self._step() or tv > self._t[-1] + self._step():
+        if tv is None:
             self._hide_cross()
             self._legend_at(len(self._df) - 1)
             return
-        self._draw_cross(int(min(np.searchsorted(self._t, tv, side="left"), len(self._t) - 1)))
+        x = int(np.searchsorted(self._t, tv)) if self._t[0] <= tv <= self._t[-1] else self.t_to_x(tv)
+        self._draw_cross(x)
 
     def set_active_frame(self, on: bool) -> None:
         self.glw.setStyleSheet(f"border:1px solid {theme.ACCENT if on else 'transparent'};")
@@ -1359,16 +1470,22 @@ class ChartPanel(QWidget):
     step_requested = Signal(int)     # -1 = previous ticker, +1 = next
     pop_out_requested = Signal()
     dock_requested = Signal()
+    title_changed = Signal(str)
 
     def __init__(self, standalone_tf: str | None = None):
         """standalone_tf: build a one-chart panel for a detached window (nothing saved to prefs)."""
         super().__init__()
         self._standalone = standalone_tf is not None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._daily: dict | None = None
-        self._name = ""
         self._symbol: str | None = None
         self._views: list[ChartView] = []
+        self._wanted: dict[ChartView, tuple[str, str]] = {}
+        self._dirty: set[ChartView] = set()
+        self._opening: set[ChartView] = set()
+        self._loads: dict[str, object] = {}
+        self._live_bars: dict[str, dict] = {}
+        bus.data_changed.connect(self._reload_prices)
+        bus.live_prices.connect(self._update_live_prices)
         self._active = 0                              # index (in the pool) of the active chart
         saved_sync = user_prefs.get("chart_sync")
         self._sync = dict(SYNC_DEFAULTS, **(saved_sync if isinstance(saved_sync, dict) else {}))
@@ -1467,6 +1584,7 @@ class ChartPanel(QWidget):
         for v in self._pool:
             v.tf_changed.connect(lambda v=v: self._on_tf(v))
             v.activated.connect(lambda v=v: self._activate(v))
+            v.symbol_picked.connect(lambda symbol, name, v=v: self.request_symbol(symbol, name, v))
             v.cross_moved.connect(lambda t, v=v: self._on_cross(v, t))
             v.range_changed.connect(lambda a, b, v=v: self._on_range(v, a, b))
             v.drawn.connect(lambda: self.set_tool(None))
@@ -1587,9 +1705,8 @@ class ChartPanel(QWidget):
                 for o in self._others(a):
                     o.show_cross(None)
             return
-        if key == "symbol" and a._daily:                 # everyone takes the active chart's stock
-            for o in self._others(a):
-                o.set_data(a._daily, a._name)
+        if key == "symbol" and a in self._wanted:
+            self.request_symbol(*self._wanted[a], target=a)
         elif key == "interval":
             for o in self._others(a):
                 o.set_tf(a.tf)
@@ -1613,8 +1730,7 @@ class ChartPanel(QWidget):
             return
         self._active = self._pool.index(v)
         self._update_sync_ui()
-        if v._daily:
-            self._header(v._daily, v._name)
+        self._update_header()
 
     def _on_tf(self, v: ChartView) -> None:
         if self._sync["interval"]:
@@ -1652,21 +1768,25 @@ class ChartPanel(QWidget):
         """Show the first n pooled charts. Views are hidden, never deleted."""
         _, n, orient = LAYOUTS[self.layout_combo.currentIndex()]
         self.splitter.setOrientation(orient)
+        if self._active >= n:
+            self._active = 0
+        active = self.active_view()
         for i, v in enumerate(self._pool):
             if i < n:
                 newly = v.isHidden()
                 v.show()
                 if newly and self._sync["interval"] and i != self._active:
                     v.set_tf(self.active_view().tf)
-                if newly and self._daily:
-                    v.set_data(self._daily, self._name)
+                if newly and v not in self._wanted and active in self._wanted:
+                    self._wanted[v] = self._wanted[active]
+                    self._dirty.add(v)
                 self.splitter.setStretchFactor(i, 1)
             else:
                 v.hide()
         self._views = self._pool[:n]
-        if self._active >= n:
-            self._active = 0
         self._update_sync_ui()
+        self._update_header()
+        self._load_visible()
 
     def _layout_changed(self, idx: int) -> None:
         if not self._standalone:
@@ -1680,19 +1800,139 @@ class ChartPanel(QWidget):
         self.dock_btn.setVisible(popped)
 
     # -- data -----------------------------------------------------------------
-    def clear(self, msg: str = "No price data") -> None:
-        self._daily, self._symbol = None, None
-        for v in self._views:
-            v.clear()
-        self.sub.setText(msg)
-        self._update_watch_btn()
+    def showEvent(self, ev) -> None:
+        super().showEvent(ev)
+        self._load_visible()
 
-    def _header(self, d: dict, name: str) -> None:
-        self._symbol = d["symbol"]
-        self.title.setText(f"{theme.display_symbol(d['symbol'])}  {'' if name == theme.display_symbol(d['symbol']) else name}".strip())
+    def visible_symbols(self) -> set[str]:
+        if not self.isVisible() or self.window().isMinimized():
+            return set()
+        return {self._wanted[v][0] for v in self._views if v in self._wanted}
+
+    def request_symbol(self, symbol: str, name: str = "", target: ChartView | None = None) -> None:
+        target = target or self.active_view()
+        for view in self._pool if self._sync["symbol"] else [target]:
+            if self._wanted.get(view) != (symbol, name):
+                self._wanted[view] = (symbol, name)
+                if view._symbol() != symbol:
+                    view.clear()
+                    view.sym_label.setText(theme.display_symbol(symbol))
+                self._dirty.add(view)
+                if view in self._views:
+                    self._opening.add(view)
+        wanted = {symbol for symbol, _ in self._wanted.values()}
+        self._live_bars = {s: bar for s, bar in self._live_bars.items() if s in wanted}
+        self._update_header()
+        self._load_visible()
+
+    def _load_visible(self) -> None:
+        from ui import services, workers
+
+        symbols = self.visible_symbols()
+        if not symbols:
+            return
+        for view in self._views:
+            if view not in self._dirty:
+                continue
+            symbol, _ = self._wanted[view]
+            if symbol in self._loads:
+                continue
+            token = self._loads[symbol] = object()
+            opening = {v for v in self._views if self._wanted.get(v, (None,))[0] == symbol}
+            if opening & self._opening:
+                self._opening.difference_update(opening)
+                bus.opened.emit(symbol)
+            workers.run_task(
+                lambda _p, symbol=symbol: services.load_chart(symbol),
+                on_done=lambda daily, symbol=symbol, token=token: self._finish_load(symbol, token, daily),
+                on_error=lambda _e, symbol=symbol, token=token: self._finish_load(symbol, token, None),
+            )
+
+    def _finish_load(self, symbol: str, token: object, daily: dict | None) -> None:
+        if not isValid(self) or self._loads.get(symbol) is not token:
+            return
+        del self._loads[symbol]
+        if symbol not in self.visible_symbols():
+            return
+        if daily is None:
+            if self._symbol == symbol:
+                self.sub.setText("Could not load prices")
+            return
+        live = self._live_bars.get(symbol)
+        if live and daily["dates"] and daily["dates"][-1] >= live["trading_date"]:
+            from ui import services
+            if live["trading_date"] <= services.market_history_end().isoformat():
+                self._live_bars.pop(symbol, None)
+        for view in self._views:
+            if view in self._dirty and self._wanted[view][0] == symbol:
+                self._dirty.discard(view)
+                self._opening.discard(view)
+                view.set_data(self._with_live(daily), self._wanted[view][1])
+        self._update_header()
+        if self._sync["time"]:
+            self._push_time(self.active_view())
+
+    def _reload_prices(self, symbols: set[str] | None) -> None:
+        for view, (symbol, _) in self._wanted.items():
+            if symbols is None or symbol in symbols:
+                self._dirty.add(view)
+                self._loads.pop(symbol, None)
+        self._load_visible()
+
+    def _with_live(self, daily: dict) -> dict:
+        record = self._live_bars.get(daily["symbol"])
+        dates = daily["dates"]
+        if not record or (dates and dates[-1] > record["trading_date"]):
+            return daily
+        append = not dates or dates[-1] != record["trading_date"]
+        out = dict(daily)
+        out["dates"] = [*dates, record["trading_date"]] if append else dates
+        for key in ("open", "high", "low", "close", "volume"):
+            out[key] = [*(daily[key] if append else daily[key][:-1]), record[key] or 0]
+        return out
+
+    def _update_live_prices(self, prices: dict[str, dict]) -> None:
+        changed = {s: prices[s] for s in self.visible_symbols() & prices.keys()
+                   if self._live_bars.get(s) != prices[s]}
+        if not changed:
+            return
+        self._live_bars.update(changed)
+        for view in self._views:
+            if view._symbol() in changed and view._symbol() == self._wanted.get(view, (None,))[0]:
+                view.set_data(self._with_live(view._daily), view._name)
+        self._update_header()
+
+    def clear(self, msg: str = "No price data") -> None:
+        self._wanted.clear()
+        self._dirty.clear()
+        self._opening.clear()
+        self._loads.clear()
+        self._live_bars.clear()
+        for v in self._pool:
+            v.clear()
+        self._update_header()
+        self.sub.setText(msg)
+
+    def _update_header(self) -> None:
+        view = self.active_view()
+        symbol, name = self._wanted.get(view, (None, ""))
+        self._symbol = symbol
         self._update_watch_btn()
+        if not symbol:
+            self.title.setText("Select a stock to see its chart")
+            self.sub.clear()
+            return
+        display = theme.display_symbol(symbol)
+        title = f"{display}  {name}" if name and name != display else display
+        if title != self.title.text():
+            self.title.setText(title)
+            self.title_changed.emit(title)
+        if view._symbol() != symbol:
+            self.sub.setText("Loading prices…")
+            return
+        d = view._daily
         if not d["dates"]:
-            self.sub.setText("No price data for this symbol yet. Run a Data update.")
+            self.sub.setText("No price data for this symbol yet.")
             return
         last = d["close"][-1]
         prev = d["close"][-2] if len(d["close"]) > 1 else None
@@ -1702,17 +1942,13 @@ class ChartPanel(QWidget):
                          + ("" if self._standalone else " · ↑↓ = next stock"))
 
     def show_data(self, d: dict, name: str = "") -> None:
-        """Load a stock: into every chart (symbol sync on) or only the active chart (off)."""
-        self._daily, self._name = d, name
+        """Seed the panel with already loaded data, for example when detaching a chart."""
         targets = self._views if self._sync["symbol"] else [self.active_view()]
-        self._header(d, name)
-        if not d["dates"]:
-            for v in targets:
-                v.clear()
-            self._daily = None
-            return
-        for v in targets:
-            v.set_data(d, name)
+        for view in targets:
+            self._wanted[view] = (d["symbol"], name)
+            self._dirty.discard(view)
+            view.set_data(d, name)
+        self._update_header()
         if self._sync["time"]:
             self._push_time(self.active_view())
 
@@ -1754,30 +1990,17 @@ class DetachedChartWindow(QMainWindow):
         self.resize(1100, 720)
         self.panel = ChartPanel(standalone_tf=src.tf)
         self.setCentralWidget(self.panel)
-        self._symbol = src._symbol()
-        self._name = src._name
         self.panel.set_scan_marker(src._marker_date, src._marker_label)
         self.panel.show_data(src._daily, src._name)
         view = self.panel.active_view()
         r = src.time_range()
         if r:
             view.apply_time_range(*r)                 # open on the same dates as the source chart
-        self.setWindowTitle(f"{theme.display_symbol(self._symbol)} · {TF_LABEL[src.tf]}  {self._name}".strip())
-        bus.data_changed.connect(self._reload)
+        self.setWindowTitle(self.panel.title.text())
+        self.panel.title_changed.connect(self.setWindowTitle)
         DetachedChartWindow._open.append(self)
 
-    def _reload(self) -> None:
-        """Prices were synced: refresh this window's stock."""
-        from ui import services
-        from ui.workers import run_task
-        run_task(lambda _p, s=self._symbol: services.load_chart(s),
-                 on_done=lambda d: self.isVisible() and self.panel.show_data(d, self._name))
-
     def closeEvent(self, ev) -> None:
-        try:
-            bus.data_changed.disconnect(self._reload)
-        except (RuntimeError, TypeError):
-            pass
         if self in DetachedChartWindow._open:
             DetachedChartWindow._open.remove(self)
         super().closeEvent(ev)
@@ -1789,6 +2012,7 @@ def open_detached(src: ChartView) -> DetachedChartWindow | None:
     win = DetachedChartWindow(src)
     win.show()
     win.raise_()
+    bus.opened.emit(src._symbol())
     return win
 
 
@@ -1802,9 +2026,6 @@ class ChartHost(QWidget):
 
     def __init__(self):
         super().__init__()
-        from ui import services              # local import: keeps chart.py importable on its own
-        from ui.workers import run_task
-        self._services, self._run_task = services, run_task
         self.panel = ChartPanel()
         self.panel.step_requested.connect(self.step_requested.emit)
         self.panel.pop_out_requested.connect(self.pop_out)
@@ -1826,47 +2047,31 @@ class ChartHost(QWidget):
         self.placeholder.hide()
         self._win: ChartWindow | None = None
         self._win_open = False
-        self._req = 0
-        self._pending: tuple[str, str] | None = None
+        self._pending: tuple[str, str, ChartView] | None = None
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         self._debounce.setInterval(60)       # holding ↑/↓ shouldn't fire a load per row
         self._debounce.timeout.connect(self._load)
-        self._shown: tuple[str, str] | None = None
-        bus.data_changed.connect(self._reload_after_sync)
 
     def set_scan_marker(self, iso_date: str | None, label: str = "") -> None:
         self.panel.set_scan_marker(iso_date, label)
-
-    def _reload_after_sync(self) -> None:
-        if self._pending:
-            self._load(announce=False)
 
     def minimumSizeHint(self) -> QSize:
         return QSize(320, 300)
 
     def show_symbol(self, symbol: str, name: str = "") -> None:
-        self._pending = (symbol, name)
+        self._pending = (symbol, name, self.panel.active_view())
         self._debounce.start()
 
     def clear(self, msg: str = "") -> None:
-        self._pending = self._shown = None
-        self._req += 1
+        self._pending = None
+        self._debounce.stop()
         self.panel.clear(msg)
 
-    def _load(self, announce: bool = True) -> None:
-        if not self._pending:
-            return
-        symbol, name = self._pending
-        self._shown = self._pending
-        if announce:
-            bus.opened.emit(symbol)
-        self._req += 1
-        req = self._req
-        if self._win_open:
-            self._win.setWindowTitle(f"{theme.display_symbol(symbol)}  {name}")
-        self._run_task(lambda _p: self._services.load_chart(symbol),
-                       on_done=lambda d, n=name, q=req: q == self._req and self.panel.show_data(d, n))
+    def _load(self) -> None:
+        if self._pending:
+            pending, self._pending = self._pending, None
+            self.panel.request_symbol(*pending)
 
     def pop_out(self) -> None:
         if self._win_open:
@@ -1875,6 +2080,8 @@ class ChartHost(QWidget):
         if self._win is None:                # created once, then reused (never deleted)
             self._win = ChartWindow()
             self._win.closed.connect(self.dock)
+            self.panel.title_changed.connect(self._win.setWindowTitle)
+        self._win.setWindowTitle(self.panel.title.text())
         self.layout().removeWidget(self.panel)
         self._win.adopt(self.panel)
         self._win_open = True

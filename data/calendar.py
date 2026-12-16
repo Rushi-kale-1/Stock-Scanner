@@ -81,6 +81,9 @@ _YEAR_SPECIFIC_HOLIDAYS: dict[int, set[tuple[int, int]]] = {
     2025: {(2, 26), (3, 14), (3, 31), (4, 10), (4, 14), (4, 18), (5, 1),
            (8, 15), (8, 27), (10, 2), (10, 21), (10, 23),
            (11, 5), (12, 25)},
+    # NSE CMTR71775, Capital Market segment.
+    2026: {(1, 26), (3, 3), (3, 26), (3, 31), (4, 3), (4, 14), (5, 1),
+           (5, 28), (6, 26), (9, 14), (10, 2), (10, 20), (11, 10), (11, 24), (12, 25)},
 }
 
 
@@ -96,6 +99,8 @@ def is_trading_session(d: date) -> bool:
     if d.weekday() >= 5:   # Saturday = 5, Sunday = 6
         return False
 
+    if d.year == 2026:
+        return not _is_fallback_holiday(d)
     if _XCALS_AVAILABLE:
         return _xcals_is_session(d)
     else:
@@ -106,6 +111,12 @@ def get_trading_sessions(start: date, end: date) -> list[date]:
     """
     Return all NSE trading sessions in [start, end] inclusive.
     """
+    if start.year < 2026 <= end.year:
+        return get_trading_sessions(start, date(2025, 12, 31)) + get_trading_sessions(date(2026, 1, 1), end)
+    if start.year == 2026 < end.year:
+        return get_trading_sessions(start, date(2026, 12, 31)) + get_trading_sessions(date(2027, 1, 1), end)
+    if start.year == 2026:
+        return [d for d in _daterange(start, end) if is_trading_session(d)]
     if _XCALS_AVAILABLE:
         return _xcals_sessions(start, end)
     else:
@@ -206,6 +217,8 @@ def _xcals_sessions(start: date, end: date) -> list[date]:
 
 
 def _is_fallback_holiday(d: date) -> bool:
+    if d.year == 2026:
+        return (d.month, d.day) in _YEAR_SPECIFIC_HOLIDAYS[2026]
     if (d.month, d.day) in _RECURRING_HOLIDAYS:
         return True
     year_holidays = _YEAR_SPECIFIC_HOLIDAYS.get(d.year, set())

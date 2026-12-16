@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 import sqlite3
@@ -200,6 +200,20 @@ def update_symbol(
                 _parse_date(final_earliest),
                 _parse_date(final_latest),
             )
+            # A newer stored candle can hide holes behind the normal overlap.
+            # Retry recent gaps together, without rewriting dates already present.
+            repair_start = max(requested_start, requested_end - timedelta(days=30))
+            gaps = {d for d in missing_sessions if repair_start <= d <= requested_end}
+            if gaps:
+                wanted = {d.isoformat() for d in gaps}
+                raw = fetcher.fetch_single(symbol, min(gaps), max(gaps))
+                recovered = validator.validate_records(
+                    [row for row in raw if row["trading_date"] in wanted]
+                ).valid
+                storage.upsert_prices_batch(conn, recovered)
+                total_inserted += len(recovered)
+                filled = {row["trading_date"] for row in recovered}
+                missing_sessions = [d for d in missing_sessions if d.isoformat() not in filled]
             if missing_sessions:
                 logger.info(
                     "[%s] %d missing trading sessions detected.",

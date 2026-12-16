@@ -362,7 +362,7 @@ def test_prompt_single_date_gui_success():
     expected = date(2025, 10, 15)
     with patch("core.date_picker.is_gui_available", return_value=True):
         with patch("core.date_picker.pick_date_gui", return_value=expected):
-            res = prompt_single_date("Pick a date")
+            res = prompt_single_date("Pick a date", allow_gui=True)
             assert res == expected
 
 
@@ -371,7 +371,7 @@ def test_prompt_single_date_terminal_fallback():
     with patch("core.date_picker.is_gui_available", return_value=True):
         with patch("core.date_picker.pick_date_gui", return_value=None):
             with patch("core.date_picker.Prompt.ask", side_effect=["invalid", "2025-12-01"]):
-                res = prompt_single_date("Pick a date")
+                res = prompt_single_date("Pick a date", allow_gui=True)
                 assert res == date(2025, 12, 1)
 
 
@@ -380,7 +380,7 @@ def test_prompt_date_range_gui_success():
     expected = (date(2025, 1, 1), date(2025, 1, 31))
     with patch("core.date_picker.is_gui_available", return_value=True):
         with patch("core.date_picker.pick_date_range_gui", return_value=expected):
-            res = prompt_date_range("Range A")
+            res = prompt_date_range("Range A", allow_gui=True)
             assert res == expected
 
 

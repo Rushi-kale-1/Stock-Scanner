@@ -43,6 +43,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import date, datetime
+from threading import Lock
 from typing import Any
 
 import pandas as pd
@@ -56,6 +57,7 @@ from config.settings import (
 )
 
 logger = logging.getLogger(__name__)
+_download_lock = Lock()  # Older yfinance releases share download results between callers.
 
 
 # ---------------------------------------------------------------------------
@@ -172,16 +174,17 @@ def _download_with_retry(
 
     for attempt in range(1, max_retries + 1):
         try:
-            df = yf.download(
-                tickers=" ".join(symbols),
-                start=start,
-                end=end_exclusive,
-                interval=DATA_INTERVAL,
-                group_by="ticker",
-                auto_adjust=False,   # Keep raw OHLC + Adj Close separately
-                progress=False,
-                threads=False,       # Avoid threading issues in the main process
-            )
+            with _download_lock:
+                df = yf.download(
+                    tickers=" ".join(symbols),
+                    start=start,
+                    end=end_exclusive,
+                    interval=DATA_INTERVAL,
+                    group_by="ticker",
+                    auto_adjust=False,   # Keep raw OHLC + Adj Close separately
+                    progress=False,
+                    threads=False,       # Avoid threading issues in the main process
+                )
             if df is not None and not df.empty:
                 return df
             logger.warning("Empty response (attempt %d/%d)", attempt, max_retries)

@@ -400,3 +400,25 @@ def test_max_lookback_starts_at_full_history():
     from datetime import date
     from data.updater import FULL_HISTORY_START, calculate_requested_start
     assert calculate_requested_start("max", reference=date(2026, 1, 1)) == FULL_HISTORY_START
+
+
+def test_repairs_recent_gap_behind_the_incremental_overlap(db, monkeypatch):
+    from data.storage import get_prices, upsert_prices_batch
+
+    start, missing, end = date(2026, 12, 14), date(2026, 12, 15), date(2026, 12, 22)
+    records = [
+        dict(MOCK_RECORDS[0], trading_date=session.isoformat())
+        for session in get_trading_sessions(start, end)
+    ]
+    upsert_prices_batch(db, [row for row in records if row["trading_date"] != missing.isoformat()])
+
+    def yahoo(_symbol, first, last):
+        return [row for row in records if first.isoformat() <= row["trading_date"] <= last.isoformat()]
+
+    monkeypatch.setattr("data.updater.fetcher.fetch_single", yahoo)
+    result = update_symbol(db, "RELIANCE.NS", start, end)
+    assert [row["trading_date"] for row in get_prices(db, "RELIANCE.NS", start.isoformat(), end.isoformat())] == [
+        row["trading_date"] for row in records
+    ]
+    assert result.inserted == 1
+    assert result.missing_sessions == []

@@ -7,14 +7,45 @@ Each opens its own DataManager so it is safe to run in a worker thread.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from config.settings import DATABASE_PATH
 from config.universe_manager import list_universes, load_symbols
 from core.execution_manager import ExecutionManager
-from data import storage
+from data import calendar, fetcher, storage, validator
 from data.data_manager import DataManager
+
+INDIA_TZ = ZoneInfo("Asia/Kolkata")
+HISTORY_READY = time(15, 55)
+
+
+def market_history_end(now: datetime | None = None) -> date:
+    """Last session eligible for the daily history cache, in exchange time."""
+    now = now.astimezone(INDIA_TZ) if now else datetime.now(INDIA_TZ)
+    day = now.date() if now.time() >= HISTORY_READY else now.date() - timedelta(days=1)
+    return calendar.last_trading_session(day)
+
+
+def live_poll_interval(symbol: str, now: datetime) -> int | None:
+    """Seconds between daily candle requests in Yahoo's regular India quote window."""
+    now = now.astimezone(INDIA_TZ)
+    if not calendar.is_trading_session(now.date()):
+        return None
+    clock = now.time()
+    if symbol.endswith(".BO") and time(9, 30) <= clock < HISTORY_READY:
+        return 300  # BSE quotes arrive 15 minutes behind the exchange
+    if (symbol.endswith(".NS") or symbol.startswith("^")) and time(9, 15) <= clock < time(15, 50):
+        return 60
+    return None
+
+
+def load_live_prices(symbols: list[str], today: date) -> dict[str, dict]:
+    """Read provisional candles for the displayed tickers without writing the history cache."""
+    response = fetcher.fetch_ohlcv(symbols, today, today, max_retries=1)
+    bars = (bar for rows in response.values() for bar in rows if bar["trading_date"] == today.isoformat())
+    return {bar["symbol"]: bar for bar in validator.validate_records(list(bars)).valid}
 
 
 def load_overview(_progress=None) -> dict[str, Any]:
@@ -70,7 +101,6 @@ def data_age_days(latest: str | None) -> int | None:
 # Universes
 # ===========================================================================
 import json
-from datetime import timedelta
 
 from config import user_prefs
 from config.universe_manager import (
@@ -502,12 +532,17 @@ def delete_runs(execution_ids: list[str] | None = None) -> int:
 
 
 # ===========================================================================
-# Watchlist + startup sync
+# Watchlist + on-demand sync
 # ===========================================================================
 
 def symbol_catalog() -> list[tuple[str, str]]:
     """(symbol, company) for every stock we know about, for search-as-you-type."""
-    return sorted((sym, info.get("company_name", "")) for sym, info in company_lookup().items())
+    from ui import watchlist
+
+    known = {sym: info.get("company_name", "") for sym, info in company_lookup().items()}
+    for sym in watchlist.all_symbols():
+        known.setdefault(sym, "")
+    return sorted(known.items())
 
 
 def quotes(symbols: list[str]) -> dict[str, tuple[float, float, float]]:
@@ -567,9 +602,10 @@ def last_sync_age_hours() -> float | None:
 def sync_symbols(symbols: list[str], lookback_key: str, progress) -> dict:
     """Incremental price update for an explicit symbol list."""
     with DataManager() as dm:
-        summary = dm.update(symbols, lookback_key=lookback_key,
+        summary = dm.update(symbols, lookback_key=lookback_key, end_date=market_history_end(),
                             progress_callback=lambda sym, cur, tot: progress(cur, tot, sym))
     return {"total": summary.total, "successful": summary.successful, "failed": summary.failed,
+            "symbols": {r.symbol for r in summary.results if r.inserted or r.updated},
             "partial": summary.partial, "inserted": summary.total_inserted,
             "updated": summary.total_updated, "latest_market_date": summary.latest_market_date}
 
@@ -578,32 +614,26 @@ def sync_all(lookback_key: str, progress) -> dict:
     return sync_symbols(all_sync_symbols(), lookback_key, progress)
 
 
-def has_prices(symbol: str) -> bool:
-    conn = storage.get_connection(DATABASE_PATH)
-    try:
-        return conn.execute("SELECT 1 FROM daily_prices WHERE symbol=? LIMIT 1", (symbol,)).fetchone() is not None
-    finally:
-        conn.close()
-
-
 def stale_symbols(symbols: list[str], max_age_hours: float = 4.0) -> list[str]:
-    """Symbols never synced, or not synced in the last `max_age_hours` (failed attempts count as synced)."""
-    from datetime import timezone
+    """Check sync age and refresh once a newly completed session becomes eligible."""
     now = datetime.now(timezone.utc)
+    eligible_since = datetime.combine(market_history_end(now), HISTORY_READY, INDIA_TZ)
+    if not symbols:
+        return []
+    stale = []
     conn = storage.get_connection(DATABASE_PATH)
     try:
-        last = dict(conn.execute("SELECT symbol, last_sync_timestamp FROM sync_status").fetchall())
+        for symbol in dict.fromkeys(symbols):
+            status = storage.get_sync_status(conn, symbol)
+            timestamp = status["last_sync_timestamp"] if status else None
+            try:
+                synced = datetime.fromisoformat(timestamp) if timestamp else None
+            except ValueError:
+                synced = None
+            if synced is not None and synced.tzinfo is None:
+                synced = synced.replace(tzinfo=timezone.utc)
+            if synced is None or synced < eligible_since or now - synced > timedelta(hours=max_age_hours):
+                stale.append(symbol)
     finally:
         conn.close()
-    out = []
-    for s in dict.fromkeys(symbols):
-        ts = last.get(s)
-        try:
-            t = datetime.fromisoformat(str(ts)) if ts else None
-        except ValueError:
-            t = None
-        if t is not None and t.tzinfo is None:
-            t = t.replace(tzinfo=timezone.utc)
-        if t is None or (now - t).total_seconds() > max_age_hours * 3600:
-            out.append(s)
-    return out
+    return stale

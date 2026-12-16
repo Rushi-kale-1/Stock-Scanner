@@ -90,7 +90,7 @@ class DataScreen(QWidget):
         self._toggle_range()
 
     def set_external_busy(self, busy: bool) -> None:
-        """Disable manual updates while the startup sync is writing to the database."""
+        """Disable manual updates while the background sync is writing to the database."""
         self._ext_busy = busy
         self.btn.setEnabled(not busy)
         self.label.setText("Background sync in progress…" if busy else "")

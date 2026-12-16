@@ -63,7 +63,6 @@ def all_symbols() -> list[str]:
 
 class WatchStore(QObject):
     changed = Signal()
-    added = Signal(str)             # symbol just added (so the app can fetch its prices)
 
     def active(self) -> str:
         return _load()["active"]
@@ -91,7 +90,6 @@ class WatchStore(QObject):
         lst.append(symbol)
         _save(d)
         self.changed.emit()
-        self.added.emit(symbol)
         return True
 
     def remove(self, symbol: str, name: str | None = None) -> None:
