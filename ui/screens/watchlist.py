@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from config.indices import INDICES, INDEX_NAMES
 from config.universe_manager import load_individual
 from ui import services, theme, watchlist
-from ui.chart import ChartHost, open_symbol_window
+from ui.chart import ChartHost, nearby_chart_cache, open_symbol_window
 from ui.widgets import fill_table, make_table
 from ui.workers import run_task
 
@@ -89,6 +89,7 @@ class WatchlistScreen(QWidget):
         self._market.update({f"Sector: {sector}": [] for sector in OTHER_SECTORS})
         self._extra: dict[str, list[str]] = {}
         self._loading = False
+        self._restore_selection = None
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
         root.setSpacing(12)
@@ -173,7 +174,7 @@ class WatchlistScreen(QWidget):
             tb.customContextMenuRequested.connect(lambda pos, tb=tb: self._row_menu(tb, pos))
             self.mtables[name] = tb
             self.tabs.addTab(tb, name)
-        self.tabs.currentChanged.connect(lambda _i: self.mfilter.clear())
+        self.tabs.currentChanged.connect(lambda _i: (self.mfilter.clear(), nearby_chart_cache().clear()))
         kl.addWidget(self.tabs, 1)
         left.addWidget(mk)
         left.setSizes([330, 400])
@@ -255,6 +256,18 @@ class WatchlistScreen(QWidget):
         self._draw(self.table, watchlist.symbols(watchlist.store.active()))
         for name, tb in self.mtables.items():
             self._draw(tb, self._market.get(name, []), self._extra.get(name, []), name)
+        if self._restore_selection:
+            name, symbol = self._restore_selection
+            tb = self.table if name == "My watchlist" else self.mtables.get(name)
+            if tb:
+                for row in range(tb.rowCount()):
+                    if tb.item(row, 0).data(ROLE) == symbol:
+                        tb.blockSignals(True)
+                        tb.selectRow(row)
+                        tb.blockSignals(False)
+                        self._active = tb
+                        self._restore_selection = None
+                        break
 
     # ------------------------------------------------------------------
     # drawing
@@ -332,6 +345,13 @@ class WatchlistScreen(QWidget):
                 other.clearSelection()
                 other.blockSignals(False)
         self.chart.show_symbol(sym, self._names.get(sym, ""))
+        rows = [r for r in range(tb.rowCount()) if not tb.isRowHidden(r)
+                and tb.item(r, 0).data(ROLE)]
+        if tb.currentRow() in rows:
+            pos = rows.index(tb.currentRow())
+            nearby = [tb.item(rows[i], 0).data(ROLE)
+                      for i in (pos + 1, pos - 1, pos + 2, pos - 2) if 0 <= i < len(rows)]
+            nearby_chart_cache().set_nearby(sym, nearby)
 
     def _step(self, delta: int) -> None:
         tb = self._active
@@ -408,8 +428,31 @@ class WatchlistScreen(QWidget):
     # ------------------------------------------------------------------
     # list management
     # ------------------------------------------------------------------
+    def session_state(self) -> dict:
+        name = next((n for n, table in self.mtables.items() if table is self._active), "My watchlist")
+        return {"market_tab": self.tabs.tabText(self.tabs.currentIndex()),
+                "table": name, "symbol": self._symbol_of(self._active),
+                "chart": self.chart.panel.session_state()}
+
+    def restore_session(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        tab = state.get("market_tab")
+        if tab in self.mtables:
+            self.tabs.setCurrentWidget(self.mtables[tab])
+        if state.get("table") and state.get("symbol"):
+            self._restore_selection = (state["table"], state["symbol"])
+        self.chart._debounce.stop()
+        self.chart._pending = None
+        self.chart.panel.restore_session(state.get("chart", {}))
+
+    def hideEvent(self, event) -> None:
+        nearby_chart_cache().clear()
+        super().hideEvent(event)
+
     def _list_chosen(self) -> None:
         if not self._loading and self.combo.currentText():
+            nearby_chart_cache().clear()
             watchlist.store.set_active(self.combo.currentText())
 
     def _new_list(self) -> None:

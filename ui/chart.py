@@ -214,6 +214,70 @@ class _ChartBus(QObject):
 bus = _ChartBus()
 
 
+class _NearbyChartCache(QObject):
+    """Bounded raw-data cache; at most one low-priority preload is in flight."""
+    def __init__(self):
+        super().__init__()
+        self._data: dict[str, dict] = {}
+        self._wanted: set[str] = set()
+        self._queue: list[str] = []
+        self._inflight = False
+        self._generation = 0
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self._start_next)
+        bus.data_changed.connect(self.invalidate)
+
+    def set_nearby(self, current: str, neighbors: list[str]) -> None:
+        self._wanted = set(neighbors) | {current}
+        self._data = {s: d for s, d in self._data.items() if s in self._wanted}
+        self._queue = list(dict.fromkeys(s for s in neighbors if s != current and s not in self._data))
+        self._timer.start()
+
+    def clear(self) -> None:
+        self._generation += 1
+        self._timer.stop()
+        self._wanted.clear()
+        self._queue.clear()
+        self._data.clear()
+
+    def invalidate(self, symbols) -> None:
+        # In-flight reads may have started before the update; never cache them.
+        self.clear()
+
+    def get(self, symbol: str) -> dict | None:
+        return self._data.get(symbol)
+
+    def _start_next(self) -> None:
+        if self._inflight or not self._queue:
+            return
+        from ui import services, workers
+        symbol = self._queue.pop(0)
+        generation = self._generation
+        self._inflight = True
+        workers.run_task(lambda _p: services.load_chart(symbol),
+                         on_done=lambda data: self._finished(symbol, generation, data),
+                         on_error=lambda _err: self._finished(symbol, generation, None))
+
+    def _finished(self, symbol: str, generation: int, data: dict | None) -> None:
+        self._inflight = False
+        if generation == self._generation and symbol in self._wanted and data is not None:
+            self._data[symbol] = data
+        if self._queue:
+            self._timer.start()
+
+
+_nearby_cache: _NearbyChartCache | None = None
+
+
+def nearby_chart_cache() -> _NearbyChartCache:
+    global _nearby_cache
+    if _nearby_cache is None:
+        _nearby_cache = _NearbyChartCache()
+    return _nearby_cache
+
+
 class _PriceViewBox(pg.ViewBox):
     """Price pane view box: hands Shift-drag (measure) and drawing-tool gestures to the chart."""
 
@@ -1499,6 +1563,7 @@ class ChartPanel(QWidget):
         self._opening: set[ChartView] = set()
         self._loads: dict[str, object] = {}
         self._live_bars: dict[str, dict] = {}
+        nearby_chart_cache()  # connect cache invalidation before panel reloads
         bus.data_changed.connect(self._reload_prices)
         bus.live_prices.connect(self._update_live_prices)
         self._active = 0                              # index (in the pool) of the active chart
@@ -1819,6 +1884,39 @@ class ChartPanel(QWidget):
         super().showEvent(ev)
         self._load_visible()
 
+    def session_state(self) -> dict:
+        return {"layout": self.layout_combo.currentIndex(), "sync": dict(self._sync),
+                "active": self._active, "timeframes": [v.tf for v in self._pool],
+                "symbols": [list(self._wanted[v]) if v in self._wanted else None for v in self._pool]}
+
+    def restore_session(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        layout = state.get("layout", 0)
+        if isinstance(layout, int) and 0 <= layout < len(LAYOUTS):
+            self.layout_combo.setCurrentIndex(layout)
+        sync = state.get("sync", {})
+        if isinstance(sync, dict):
+            for key, action in self._sync_acts.items():
+                if isinstance(sync.get(key), bool):
+                    action.setChecked(sync[key])
+        for view, tf in zip(self._pool, state.get("timeframes", [])):
+            if tf in TF_LABEL:
+                view.set_tf(tf)
+        symbols = state.get("symbols", [])
+        # Populate each pane independently, even if symbol sync is enabled.
+        sync_symbol = self._sync["symbol"]
+        self._sync["symbol"] = False
+        for view, item in zip(self._pool, symbols):
+            if isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str):
+                self.request_symbol(item[0], item[1], view)
+        self._sync["symbol"] = sync_symbol
+        active = state.get("active", 0)
+        if isinstance(active, int) and 0 <= active < len(self._views):
+            self._activate(self._pool[active])
+        self._update_sync_ui()
+        self._update_header()
+
     def visible_symbols(self) -> set[str]:
         if not self.isVisible() or self.window().isMinimized():
             return set()
@@ -1857,6 +1955,10 @@ class ChartPanel(QWidget):
             if opening & self._opening:
                 self._opening.difference_update(opening)
                 bus.opened.emit(symbol)
+            cached = nearby_chart_cache().get(symbol)
+            if cached is not None:
+                self._finish_load(symbol, token, cached)
+                continue
             workers.run_task(
                 lambda _p, symbol=symbol: services.load_chart(symbol),
                 on_done=lambda daily, symbol=symbol, token=token: self._finish_load(symbol, token, daily),

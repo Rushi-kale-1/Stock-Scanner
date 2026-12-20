@@ -369,3 +369,74 @@ def test_all_total_market_sectors_are_covered():
     from ui.screens.watchlist import MARKET_SECTORS, OTHER_SECTORS
     covered = set(OTHER_SECTORS).union(*MARKET_SECTORS.values())
     assert {record.sector for record in load_universe('niftytotal')} <= covered
+
+
+def test_nearby_cache_discards_obsolete_and_invalidated_loads(qt_app, monkeypatch):
+    from ui import services, workers
+    from ui.chart import _NearbyChartCache
+
+    pending = []
+    monkeypatch.setattr(services, 'load_chart', _chart_data)
+    monkeypatch.setattr(workers, 'run_task', lambda fn, on_done, **_: pending.append((fn, on_done)))
+    cache = _NearbyChartCache()
+    cache.set_nearby('C.NS', ['D.NS', 'B.NS', 'E.NS', 'A.NS'])
+    cache._timer.stop()
+    cache._start_next()
+    assert len(pending) == 1
+    cache.set_nearby('X.NS', ['Y.NS'])
+    fn, finish = pending.pop()
+    finish(fn(None))
+    assert cache.get('D.NS') is None
+    cache._timer.stop()
+    cache._start_next()
+    fn, finish = pending.pop()
+    cache.invalidate(None)
+    finish(fn(None))
+    assert not cache._data and not cache._queue
+    cache.deleteLater()
+
+
+def test_nearby_cache_reuses_chart_and_prunes_old_data(qt_app, monkeypatch):
+    from ui import services, workers
+    from ui.chart import _NearbyChartCache
+    monkeypatch.setattr(services, 'load_chart', _chart_data)
+    monkeypatch.setattr(workers, 'run_task', lambda fn, on_done, **_: on_done(fn(None)))
+    cache = _NearbyChartCache()
+    cache.set_nearby('C.NS', ['D.NS', 'B.NS', 'E.NS', 'A.NS'])
+    for _ in range(4):
+        cache._timer.stop()
+        cache._start_next()
+    assert cache.get('D.NS')['symbol'] == 'D.NS'
+    assert len(cache._data) == 4
+    cache.set_nearby('D.NS', ['C.NS', 'E.NS', 'F.NS'])
+    assert set(cache._data) == {'D.NS', 'E.NS'}
+    cache.clear()
+    assert not cache._data
+    cache.deleteLater()
+
+
+def test_chart_session_restores_independent_panes(qt_app, monkeypatch):
+    from config import user_prefs
+    from ui import services, workers
+    from ui.chart import ChartPanel
+    monkeypatch.setattr(user_prefs, 'get', lambda _key: None)
+    monkeypatch.setattr(user_prefs, 'set', lambda *_args: None)
+    monkeypatch.setattr(services, 'load_chart', _chart_data)
+    monkeypatch.setattr(workers, 'run_task', lambda fn, on_done, **_: on_done(fn(None)))
+    original = ChartPanel()
+    original.layout_combo.setCurrentIndex(3)
+    original._sync_acts['symbol'].setChecked(False)
+    original.request_symbol('TCS.NS', target=original._pool[0])
+    original.request_symbol('INFY.NS', target=original._pool[1])
+    original._activate(original._pool[1])
+    state = original.session_state()
+    restored = ChartPanel()
+    restored.restore_session(state)
+    restored.show()
+    qt_app.processEvents()
+    assert restored.layout_combo.currentIndex() == 3
+    assert restored._sync['symbol'] is False
+    assert restored.active_view() is restored._pool[1]
+    assert [restored._wanted[v][0] for v in restored._pool[:2]] == ['TCS.NS', 'INFY.NS']
+    original.close()
+    restored.close()

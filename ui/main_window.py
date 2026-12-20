@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from config import user_prefs
 from ui import services, theme
-from ui.chart import ChartPanel, bus as chart_bus
+from ui.chart import ChartPanel, DetachedChartWindow, bus as chart_bus
 from ui.popout import ScreenSlot, ScreenWindow
 from ui.screens.dashboard import DashboardScreen
 from ui.screens.data import DataScreen
@@ -145,20 +145,66 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(QByteArray.fromBase64(st["geometry"].encode()))
             if st.get("screen") in NAV:
                 self.sidebar.setCurrentRow(NAV.index(st["screen"]))
+            self.watch.restore_session(st.get("watchlist", {}))
+            run_id = st.get("results_run")
+            if isinstance(run_id, str) and run_id:
+                try:
+                    self.results.show_run(services.load_stored_run(run_id))
+                except Exception:
+                    pass  # a deleted scan should not prevent startup
+            self.results.chart._debounce.stop()
+            self.results.chart._pending = None
+            self.results.chart.panel.restore_session(st.get("results_chart", {}))
+            QTimer.singleShot(0, lambda st=st: self._restore_windows(st))
         except Exception:
-            pass                      # a bad saved state must never block startup
+            pass  # a bad saved state must never block startup
+
+    def _restore_windows(self, st: dict) -> None:
+        for name, geometry in st.get("popped_screens", {}).items():
+            if name in NAV and isinstance(geometry, str):
+                self.pop_out(name)
+                self._windows[name].restoreGeometry(QByteArray.fromBase64(geometry.encode()))
+        for name, host in (("watchlist", self.watch.chart), ("results", self.results.chart)):
+            geometry = st.get("popped_charts", {}).get(name)
+            if isinstance(geometry, str):
+                host.pop_out()
+                host._win.restoreGeometry(QByteArray.fromBase64(geometry.encode()))
+        for item in st.get("detached_charts", []):
+            if not isinstance(item, dict):
+                continue
+            win = DetachedChartWindow()
+            win.panel.restore_session(item.get("chart", {}))
+            geometry = item.get("geometry")
+            if isinstance(geometry, str):
+                win.restoreGeometry(QByteArray.fromBase64(geometry.encode()))
+            win.show()
 
     def closeEvent(self, ev) -> None:
-        for w in QApplication.topLevelWidgets():      # popped screens / chart windows go with the app
-            if w is not self and w.isVisible():
-                w.close()
         try:
-            user_prefs.set("window_state", {
-                "geometry": bytes(self.saveGeometry().toBase64()).decode(),
-                "screen": NAV[self.stack.currentIndex()],
-            })
+            def geometry(window):
+                return bytes(window.saveGeometry().toBase64()).decode()
+            for host in (self.watch.chart, self.results.chart):
+                if host._pending:
+                    host._debounce.stop()
+                    host._load()
+            state = {
+                "geometry": geometry(self), "screen": NAV[self.stack.currentIndex()],
+                "watchlist": self.watch.session_state(),
+                "results_run": (self.results.run or {}).get("execution_id"),
+                "results_chart": self.results.chart.panel.session_state(),
+                "popped_screens": {name: geometry(self._windows[name]) for name in self._popped},
+                "popped_charts": {name: geometry(host._win) for name, host in
+                                  (("watchlist", self.watch.chart), ("results", self.results.chart))
+                                  if host._win_open},
+                "detached_charts": [{"geometry": geometry(win), "chart": win.panel.session_state()}
+                                    for win in DetachedChartWindow._open if win.isVisible()],
+            }
+            user_prefs.set("window_state", state)
         except Exception:
             pass
+        for w in QApplication.topLevelWidgets():
+            if w is not self and w.isVisible():
+                w.close()
         super().closeEvent(ev)
 
     # ------------------------------------------------------------------
