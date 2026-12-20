@@ -30,6 +30,10 @@ htmlcov/
 .env.*
 *.pem
 *.key
+credentials*.json
+service-account*.json
+service_account*.json
+token.json
 .claude/settings.local.json
 
 # ---- App data (generated or personal; too large for GitHub) ----
@@ -37,6 +41,8 @@ database/*.db
 database/*.db-shm
 database/*.db-wal
 database/*.sqlite*
+database/research_holidays.json
+database/research_holidays.tmp
 !database/.gitkeep
 results/
 logs/

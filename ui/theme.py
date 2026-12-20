@@ -35,7 +35,6 @@ DOWN_COLOR = QColor(DOWN)
 def mono_font(size: int = 12) -> QFont:
     """Monospaced font so digits line up in columns."""
     f = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-    f.setFamilies(["SF Mono", "Menlo", "Monaco"])
     f.setPointSize(size)
     return f
 
