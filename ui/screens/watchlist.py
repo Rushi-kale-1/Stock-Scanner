@@ -19,12 +19,48 @@ from PySide6.QtWidgets import (
 from config.indices import INDICES, INDEX_NAMES
 from config.universe_manager import load_individual
 from ui import services, theme, watchlist
-from ui.chart import ChartHost
+from ui.chart import ChartHost, open_symbol_window
 from ui.widgets import fill_table, make_table
 from ui.workers import run_task
 
 SEP = "  ·  "
 ROLE = Qt.ItemDataRole.UserRole
+
+
+MARKET_UNIVERSES = {'Nifty 50': 'nifty50', 'Nifty 500': 'nifty500', 'Nifty Bank': 'niftybank', 'Nifty Fin': 'niftyfin', 'Nifty Pharma': 'niftypharma', 'Nifty IT': 'niftyit', 'Nifty Auto': 'niftyauto', 'Nifty FMCG': 'niftyfmcg', 'Nifty Metal': 'niftymetal', 'Nifty Energy': 'niftyenergy', 'Nifty Realty': 'niftyrealty', 'Nifty PSU Bank': 'niftypsubank', 'Nifty Infrastructure': 'niftyinfrastructure', 'Nifty PSE': 'niftypse', 'Nifty MNC': 'niftymnc', 'Nifty India Consumption': 'niftyindiaconsumption', 'Nifty Next 50': 'niftynext50', 'Nifty Midcap 50': 'niftymidcap50', 'Nifty 100': 'nifty100', 'Nifty 200': 'nifty200', 'Total Market': 'niftytotal'}
+
+# The catalog has broad sectors, not bank/pharma/MNC subindustries. Extra rows
+# are labelled with those broad sectors and never claimed as index members.
+MARKET_SECTORS = {
+    "Nifty Fin": {"Financial Services"},
+    "Nifty Pharma": {"Healthcare"},
+    "Nifty IT": {"Information Technology"},
+    "Nifty Auto": {"Automobile and Auto Components"},
+    "Nifty FMCG": {"Fast Moving Consumer Goods"},
+    "Nifty Metal": {"Metals & Mining"},
+    "Nifty Energy": {"Power", "Oil Gas & Consumable Fuels"},
+    "Nifty Realty": {"Realty"},
+    "Nifty Infrastructure": {"Construction", "Construction Materials"},
+    "Nifty India Consumption": {"Consumer Services", "Consumer Durables"},
+}
+OTHER_SECTORS = ("Capital Goods", "Chemicals", "Services", "Textiles", "Telecommunication",
+                 "Media Entertainment & Publication", "Utilities", "Diversified", "Forest Materials")
+
+
+def sector_additions(members: dict[str, list[str]], records: list[dict]) -> dict[str, list[str]]:
+    """Additional Total Market symbols, preserving catalog order and index membership."""
+    sectors = dict(MARKET_SECTORS)
+    sectors.update({f"Sector: {sector}": {sector} for sector in OTHER_SECTORS})
+    result = {}
+    for name, accepted in sectors.items():
+        seen = set(members.get(name, []))
+        result[name] = []
+        for record in records:
+            symbol = record["symbol"]
+            if record.get("sector") in accepted and symbol not in seen:
+                result[name].append(symbol)
+                seen.add(symbol)
+    return result
 
 
 def _quote_table() -> QTableWidget:
@@ -48,7 +84,10 @@ class WatchlistScreen(QWidget):
         self._quotes: dict = {}
         self._names: dict[str, str] = {}
         self._by_clean: dict[str, str] = {}
-        self._market: dict[str, list[str]] = {"Nifty 50": [], "Nifty 500": [], "Total Market": [], "Indices": [s for s, _ in INDICES]}
+        self._market: dict[str, list[str]] = {name: [] for name in MARKET_UNIVERSES}
+        self._market["Indices"] = [s for s, _ in INDICES]
+        self._market.update({f"Sector: {sector}": [] for sector in OTHER_SECTORS})
+        self._extra: dict[str, list[str]] = {}
         self._loading = False
         root = QVBoxLayout(self)
         root.setContentsMargins(28, 24, 28, 24)
@@ -127,6 +166,7 @@ class WatchlistScreen(QWidget):
         kl.addWidget(self.mfilter)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
+        self.tabs.setUsesScrollButtons(True)
         self.mtables: dict[str, QTableWidget] = {}
         for name in self._market:
             tb = _quote_table()
@@ -175,12 +215,13 @@ class WatchlistScreen(QWidget):
 
     def _load_markets(self) -> None:
         def load(_p):
-            return {"Nifty 50": [r["symbol"] for r in services.universe_records("nifty50")],
-                    "Nifty 500": [r["symbol"] for r in services.universe_records("nifty500")],
-                    "Total Market": [r["symbol"] for r in services.universe_records("niftytotal")]}
+            lists = {name: [r["symbol"] for r in services.universe_records(key)]
+                     for name, key in MARKET_UNIVERSES.items()}
+            return lists, sector_additions(lists, services.universe_records("niftytotal"))
         run_task(load, on_done=self._markets_loaded)
 
-    def _markets_loaded(self, lists: dict) -> None:
+    def _markets_loaded(self, data: tuple[dict, dict]) -> None:
+        lists, self._extra = data
         self._market.update(lists)
         self._refresh_quotes()
 
@@ -203,7 +244,7 @@ class WatchlistScreen(QWidget):
 
     def _refresh_quotes(self) -> None:
         syms: dict[str, None] = {}
-        for lst in (watchlist.symbols(watchlist.store.active()), *self._market.values()):
+        for lst in (watchlist.symbols(watchlist.store.active()), *self._market.values(), *self._extra.values()):
             for s in lst:
                 syms[s] = None
         wanted = list(syms)
@@ -213,38 +254,50 @@ class WatchlistScreen(QWidget):
         self._quotes = q
         self._draw(self.table, watchlist.symbols(watchlist.store.active()))
         for name, tb in self.mtables.items():
-            self._draw(tb, self._market.get(name, []))
+            self._draw(tb, self._market.get(name, []), self._extra.get(name, []), name)
 
     # ------------------------------------------------------------------
     # drawing
     # ------------------------------------------------------------------
-    def _draw(self, table: QTableWidget, syms: list[str]) -> None:
+    def _draw(self, table: QTableWidget, syms: list[str], extra: list[str] | None = None,
+              name: str = "") -> None:
         cur = self._symbol_of(table)
+        entries: list[str | None] = list(syms)
+        if extra:
+            entries += [None, *extra]
         rows, colors = [], {}
-        for i, s in enumerate(syms):
-            q = self._quotes.get(s)
+        for i, symbol in enumerate(entries):
+            if symbol is None:
+                sectors = MARKET_SECTORS.get(name, {name.removeprefix("Sector: ")})
+                rows.append(["Additional stocks", "", "", " · ".join(sorted(sectors))])
+                colors[(i, 0)] = colors[(i, 3)] = theme.TEXT_DIM
+                continue
+            q = self._quotes.get(symbol)
             if q:
                 last, chg, pct = q
-                rows.append([theme.display_symbol(s), theme.fmt_indian(last), f"{chg:+.2f}", f"{pct:+.2f}%"])
+                rows.append([theme.display_symbol(symbol), theme.fmt_indian(last), f"{chg:+.2f}", f"{pct:+.2f}%"])
                 col = theme.UP if chg > 0 else theme.DOWN if chg < 0 else theme.TEXT_DIM
                 colors[(i, 2)] = colors[(i, 3)] = col
             else:
-                rows.append([theme.display_symbol(s), "—", "", "no data"])
+                rows.append([theme.display_symbol(symbol), "—", "", "no data"])
                 colors[(i, 3)] = theme.TEXT_DIM
-        hidden = {r for r in range(table.rowCount()) if table.isRowHidden(r)} if table is not self.table else set()
         table.blockSignals(True)
         fill_table(table, rows, colors)
-        for i, s in enumerate(syms):
+        for i, symbol in enumerate(entries):
             it = table.item(i, 0)
-            it.setData(ROLE, s)                    # full ticker travels with the row
-            it.setFont(theme.mono_font(12) if s not in INDEX_NAMES else it.font())
+            it.setData(ROLE, symbol)
+            if symbol is None:
+                for col in range(table.columnCount()):
+                    table.item(i, col).setFlags(Qt.ItemFlag.NoItemFlags)
+            else:
+                it.setFont(theme.mono_font(12) if symbol not in INDEX_NAMES else it.font())
         table.setColumnWidth(0, 130 if table is not self.table else 110)
         table.blockSignals(False)
         if table is not self.table:
             self._apply_filter(self.mfilter.text())
-        if cur in syms:
+        if cur in entries and cur is not None:
             table.blockSignals(True)
-            table.selectRow(syms.index(cur))
+            table.selectRow(entries.index(cur))
             table.blockSignals(False)
         elif table is self.table and syms and self._active is self.table and not self.chart.panel._symbol:
             table.selectRow(0)
@@ -282,7 +335,8 @@ class WatchlistScreen(QWidget):
 
     def _step(self, delta: int) -> None:
         tb = self._active
-        rows = [r for r in range(tb.rowCount()) if not tb.isRowHidden(r)]
+        rows = [r for r in range(tb.rowCount()) if not tb.isRowHidden(r)
+                and tb.item(r, 0).data(ROLE)]
         if not rows:
             return
         cur = tb.currentRow()
@@ -336,6 +390,8 @@ class WatchlistScreen(QWidget):
         if item is None:
             return
         sym = tb.item(item.row(), 0).data(ROLE)
+        if not sym:
+            return
         menu = QMenu(self)
         if tb is self.table:
             menu.addAction("Remove from watchlist", lambda: (tb.selectRow(item.row()), self._remove_selected()))
@@ -346,6 +402,7 @@ class WatchlistScreen(QWidget):
             else:
                 menu.addAction(f"Add to “{active}”", lambda: self._add_symbol(theme.clean_symbol(sym)
                                                                               if sym not in INDEX_NAMES else sym))
+        menu.addAction("Open in new chart window", lambda: open_symbol_window(sym, self._names.get(sym, "")))
         menu.exec(tb.viewport().mapToGlobal(pos))
 
     # ------------------------------------------------------------------

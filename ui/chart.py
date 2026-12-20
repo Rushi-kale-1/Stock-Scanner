@@ -687,9 +687,27 @@ class ChartView(QWidget):
         popup = QDialog(self, Qt.WindowType.Popup)
         popup.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         lay = QVBoxLayout(popup)
-        search = QLineEdit()
-        search.setPlaceholderText("Search ticker or company")
         results = QListWidget()
+
+        class SymbolSearch(QLineEdit):
+            def event(self, event):
+                if (event.type() == QEvent.Type.ShortcutOverride
+                        and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)):
+                    event.accept()
+                    return True
+                return super().event(event)
+
+            def keyPressEvent(self, event):
+                if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                    offset = -1 if event.key() == Qt.Key.Key_Up else 1
+                    if results.count():
+                        results.setCurrentRow(min(max(0, results.currentRow() + offset), results.count() - 1))
+                    event.accept()
+                    return
+                super().keyPressEvent(event)
+
+        search = SymbolSearch()
+        search.setPlaceholderText("Search ticker or company")
         lay.addWidget(search)
         lay.addWidget(results)
         catalog = [(symbol, name, theme.clean_symbol(symbol)) for symbol, name in services.symbol_catalog()]
@@ -718,10 +736,6 @@ class ChartView(QWidget):
         search.returnPressed.connect(lambda: choose(results.currentItem()))
         results.itemClicked.connect(choose)
         results.itemActivated.connect(choose)
-        for key, offset in (("Up", -1), ("Down", 1)):
-            QShortcut(QKeySequence(key), search, activated=lambda offset=offset: results.setCurrentRow(
-                min(max(0, results.currentRow() + offset), results.count() - 1)),
-                context=Qt.ShortcutContext.WidgetShortcut)
         popup.resize(max(260, min(self.width(), 470)), 300)
         popup.move(self.glw.mapToGlobal(self.glw.rect().topLeft()))
         search.setText(text)
@@ -741,6 +755,7 @@ class ChartView(QWidget):
             action = add.addAction(name)
             action.setEnabled(not watchlist.store.contains(symbol, name))
             action.triggered.connect(lambda _=False, name=name: watchlist.store.add(symbol, name))
+        menu.addAction("Open in new chart window", lambda: open_detached(self))
         menu.exec(ev.screenPos().toPoint())
         return True
 
@@ -1982,20 +1997,21 @@ class DetachedChartWindow(QMainWindow):
     list's ↑/↓ don't change it); closed windows are deleted."""
     _open: list["DetachedChartWindow"] = []      # keeps windows alive while open
 
-    def __init__(self, src: ChartView):
+    def __init__(self, src: ChartView | None = None):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setObjectName("chartWindow")
         self.setStyleSheet(f"QMainWindow#chartWindow {{ background: {theme.BG_APP}; }}")
         self.resize(1100, 720)
-        self.panel = ChartPanel(standalone_tf=src.tf)
+        self.panel = ChartPanel(standalone_tf=src.tf if src else "D")
         self.setCentralWidget(self.panel)
-        self.panel.set_scan_marker(src._marker_date, src._marker_label)
-        self.panel.show_data(src._daily, src._name)
-        view = self.panel.active_view()
-        r = src.time_range()
-        if r:
-            view.apply_time_range(*r)                 # open on the same dates as the source chart
+        if src:
+            self.panel.set_scan_marker(src._marker_date, src._marker_label)
+            self.panel.show_data(src._daily, src._name)
+            view = self.panel.active_view()
+            r = src.time_range()
+            if r:
+                view.apply_time_range(*r)
         self.setWindowTitle(self.panel.title.text())
         self.panel.title_changed.connect(self.setWindowTitle)
         DetachedChartWindow._open.append(self)
@@ -2004,6 +2020,14 @@ class DetachedChartWindow(QMainWindow):
         if self in DetachedChartWindow._open:
             DetachedChartWindow._open.remove(self)
         super().closeEvent(ev)
+
+
+def open_symbol_window(symbol: str, name: str = "") -> DetachedChartWindow:
+    win = DetachedChartWindow()
+    win.panel.request_symbol(symbol, name)
+    win.show()
+    win.raise_()
+    return win
 
 
 def open_detached(src: ChartView) -> DetachedChartWindow | None:

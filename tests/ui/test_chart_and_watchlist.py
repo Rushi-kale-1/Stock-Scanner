@@ -291,3 +291,81 @@ def test_live_poll_batches_visible_unique_symbols(qt_app, monkeypatch):
     finally:
         for panel in (front, detached, hidden):
             panel.close()
+
+
+def test_chart_symbol_search_arrow_keys_choose_result(qt_app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit, QListWidget
+    from ui import services, workers
+    from ui.chart import ChartPanel
+
+    monkeypatch.setattr(services, 'symbol_catalog', lambda: [('INFY.NS', 'Infosys'), ('INDIGO.NS', 'Indigo')])
+    monkeypatch.setattr(services, 'load_chart', _chart_data)
+    monkeypatch.setattr(workers, 'run_task', lambda fn, on_done, **_: on_done(fn(None)))
+    panel = ChartPanel()
+    panel.show()
+    panel.show_data(_chart_data('TCS.NS'))
+    qt_app.processEvents()
+    view = panel.active_view()
+    QTest.keyClick(view, Qt.Key.Key_I)
+    search = next(edit for edit in view.findChildren(QLineEdit) if edit.isVisible())
+    results = next(widget for widget in view.findChildren(QListWidget) if widget.isVisible())
+    assert results.currentRow() == 0
+    QTest.keyClick(search, Qt.Key.Key_Down)
+    assert results.currentRow() == 1
+    expected = results.currentItem().data(Qt.ItemDataRole.UserRole)[0]
+    QTest.keyClick(search, Qt.Key.Key_Return)
+    qt_app.processEvents()
+    assert view._symbol() == expected
+    panel.close()
+
+
+def test_market_constituents_are_shared_symbols():
+    from config.universe_manager import load_symbols
+    bank, fin, pharma = (load_symbols(key) for key in ('niftybank', 'niftyfin', 'niftypharma'))
+    assert len(bank) == 14 and len(fin) == 20 and len(pharma) == 20
+    assert 'HDFCBANK.NS' in bank and 'HDFCBANK.NS' in fin
+    assert 'SUNPHARMA.NS' in pharma
+
+
+def test_independent_symbol_window(qt_app, monkeypatch):
+    from ui import services, workers
+    from ui.chart import ChartPanel, open_symbol_window
+    monkeypatch.setattr(services, 'load_chart', _chart_data)
+    monkeypatch.setattr(workers, 'run_task', lambda fn, on_done, **_: on_done(fn(None)))
+    panel = ChartPanel()
+    panel.show()
+    panel.show_data(_chart_data('TCS.NS'))
+    window = open_symbol_window('INFY.NS')
+    qt_app.processEvents()
+    assert window.panel.active_view()._symbol() == 'INFY.NS'
+    panel.request_symbol('HDFCBANK.NS')
+    assert window.panel.active_view()._symbol() == 'INFY.NS'
+    assert window.panel.layout_combo.isVisible()
+    window.close()
+    panel.close()
+
+
+def test_sector_additions_preserve_index_membership_and_deduplicate():
+    from ui.screens.watchlist import sector_additions
+    members = {'Nifty IT': ['TCS.NS', 'INFY.NS'], 'Nifty Pharma': ['SUNPHARMA.NS']}
+    records = [
+        {'symbol': 'TCS.NS', 'sector': 'Information Technology'},
+        {'symbol': 'OTHER.NS', 'sector': 'Information Technology'},
+        {'symbol': 'OTHER.NS', 'sector': 'Information Technology'},
+        {'symbol': 'HOSPITAL.NS', 'sector': 'Healthcare'},
+        {'symbol': 'CHEM.NS', 'sector': 'Chemicals'},
+    ]
+    extras = sector_additions(members, records)
+    assert extras['Nifty IT'] == ['OTHER.NS']
+    assert extras['Nifty Pharma'] == ['HOSPITAL.NS']
+    assert extras['Sector: Chemicals'] == ['CHEM.NS']
+    assert 'Nifty Bank' not in extras
+
+
+def test_all_total_market_sectors_are_covered():
+    from config.universe_manager import load_universe
+    from ui.screens.watchlist import MARKET_SECTORS, OTHER_SECTORS
+    covered = set(OTHER_SECTORS).union(*MARKET_SECTORS.values())
+    assert {record.sector for record in load_universe('niftytotal')} <= covered

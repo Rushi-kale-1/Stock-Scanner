@@ -6,11 +6,11 @@ import re
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget,
 )
 
-from ui import services, theme
-from ui.chart import ChartHost
+from ui import services, theme, watchlist
+from ui.chart import ChartHost, open_symbol_window
 from ui.widgets import fill_table, make_table
 from ui.workers import run_task
 
@@ -71,6 +71,8 @@ class ResultsScreen(QWidget):
         split = QSplitter(Qt.Orientation.Vertical)
         self.table = make_table([], ())
         self.table.itemSelectionChanged.connect(self._selected)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
         split.addWidget(self.table)
         self.chart = ChartHost()
         self.chart.step_requested.connect(self._step)
@@ -136,6 +138,25 @@ class ResultsScreen(QWidget):
         for r in range(self.table.rowCount()):
             hay = " ".join(self.table.item(r, c).text().lower() for c in range(3))
             self.table.setRowHidden(r, bool(text) and text not in hay)
+
+    def _row_menu(self, pos) -> None:
+        item = self.table.itemAt(pos)
+        if item is None:
+            return
+        ticker = self.table.item(item.row(), 0).text()
+        record = next((r for r in self._rows if theme.clean_symbol(r["symbol"]) == ticker), None)
+        if not record:
+            return
+        symbol = record["symbol"]
+        menu = QMenu(self)
+        add = menu.addMenu("Add to watchlist")
+        for name in watchlist.names():
+            action = add.addAction(name)
+            action.setEnabled(not watchlist.store.contains(symbol, name))
+            action.triggered.connect(lambda _=False, name=name: watchlist.store.add(symbol, name))
+        menu.addAction("Open in new chart window",
+                       lambda: open_symbol_window(symbol, record.get("company", "")))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def _selected(self) -> None:
         full = self._current_symbol()
